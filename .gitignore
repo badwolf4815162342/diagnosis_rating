@@ -1,0 +1,4 @@
+# never commit research data
+*.csv
+*.xlsx
+.DS_Store
