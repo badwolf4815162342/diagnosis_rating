@@ -23,7 +23,10 @@
     ratings: {},        // holistic: diag_id -> {rating: number|'' , reasoning: string}; rubric: see RUBRIC_FIELDS
     dirty: {},          // diag_id -> true (changed since last successful save)
     step: 0,            // 0 = Start, 1..N = videos / diagnoses, N+1 = Ende
-    lastSavedAt: null, saving: false, resave: false, saveState: 'idle', timer: null
+    lastSavedAt: null, saving: false, resave: false, saveState: 'idle', timer: null,
+    submittedAt: null,  // Date once the answers were sent to the team (from the server)
+    resubmit: false,    // ratings changed after submission in this session
+    submitting: false, submitError: ''
   };
 
   /* ---------- helpers ---------- */
@@ -46,6 +49,11 @@
   }
   function clear(n) { while (n.firstChild) n.removeChild(n.firstChild); }
   function hhmm(d) { return d.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' }); }
+  function dateTime(d) {
+    if (!d || isNaN(d.getTime())) return '';
+    return d.toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric' }) + ', ' + hhmm(d) + ' Uhr';
+  }
+  function parseDate(v) { if (!v) return null; var d = new Date(v); return isNaN(d.getTime()) ? null : d; }
   function lsGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
   function lsSet(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* ignore */ } }
   function lsDel(k) { try { localStorage.removeItem(k); } catch (e) { /* ignore */ } }
@@ -149,12 +157,12 @@
         if (isMockRubric(code)) {
           var rs = {};
           try { rs = JSON.parse(lsGet('hj_mock_rubric_server_' + code) || '{}'); } catch (e) { rs = {}; }
-          return delay(150, { ok: true, mode: 'rubric', label: MOCK_RUBRIC_LABEL, coder: 'A', rubric: MOCK_RUBRIC, items: MOCK_RUBRIC_ITEMS, ratings: rs });
+          return delay(150, { ok: true, mode: 'rubric', label: MOCK_RUBRIC_LABEL, coder: 'A', rubric: MOCK_RUBRIC, items: MOCK_RUBRIC_ITEMS, ratings: rs, submitted_at: lsGet('hj_mock_submitted_' + code) || '' });
         }
         if (code !== MOCK_DATA.code) return delay(150, { ok: false, error: 'invalid_code' });
         var stored = {};
         try { stored = JSON.parse(lsGet('hj_mock_server_' + code) || '{}'); } catch (e) { stored = {}; }
-        return delay(150, { ok: true, label: MOCK_DATA.label, videos: MOCK_DATA.videos, diagnoses: MOCK_DATA.diagnoses, ratings: stored });
+        return delay(150, { ok: true, label: MOCK_DATA.label, videos: MOCK_DATA.videos, diagnoses: MOCK_DATA.diagnoses, ratings: stored, submitted_at: lsGet('hj_mock_submitted_' + code) || '' });
       }
       return fetch(API_URL + '?action=load&code=' + encodeURIComponent(code)).then(function (r) { return r.json(); });
     },
@@ -173,8 +181,34 @@
         body: JSON.stringify({ action: 'save', code: code, ratings: ratings }),
         keepalive: !!keepalive
       }).then(function (r) { return r.json(); });
+    },
+    submit: function (code) {
+      if (MOCK) {
+        var rub = isMockRubric(code);
+        var stored = {};
+        try { stored = JSON.parse(lsGet((rub ? 'hj_mock_rubric_server_' : 'hj_mock_server_') + code) || '{}'); } catch (e) { stored = {}; }
+        var missing = 0;
+        if (rub) {
+          MOCK_RUBRIC_ITEMS.forEach(function (it) {
+            var r = stored[it.diag_id] || {};
+            if (!RUBRIC_FIELDS_REQUIRED.every(function (f) { return r[f] !== '' && r[f] !== null && r[f] !== undefined; })) missing++;
+          });
+        } else {
+          MOCK_DATA.diagnoses.forEach(function (d) { if (!(stored[d.diag_id] && Number(stored[d.diag_id].rating) >= 1)) missing++; });
+        }
+        if (missing) return delay(200, { ok: false, error: 'incomplete', missing: missing });
+        var ts = new Date().toISOString();
+        lsSet('hj_mock_submitted_' + code, ts);
+        return delay(200, { ok: true, submitted_at: ts });
+      }
+      return fetch(API_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({ action: 'submit', code: code })
+      }).then(function (r) { return r.json(); });
     }
   };
+  var RUBRIC_FIELDS_REQUIRED = ['error', 'cause', 'process', 'motivation', 'technical', 'specificity', 'reasoning', 'plausibility'];
 
   /* ---------- local mirror ---------- */
   function mirrorKey(code) { return (S.mode === 'rubric' ? 'hj_rstate_' : 'hj_state_') + code; }
@@ -228,6 +262,8 @@
     var server = res.ratings || {};
     S.ratings = {};
     S.dirty = {};
+    S.submittedAt = parseDate(res.submitted_at);
+    S.resubmit = false; S.submitting = false; S.submitError = '';
     var norm;
     if (S.mode === 'rubric') {
       S.videos = []; S.diagnoses = []; S.byVideo = {};
@@ -459,9 +495,74 @@
     } else {
       box.hidden = true;
     }
+    renderSubmit(open.length === 0);
     updateStatus();
     window.scrollTo(0, 0);
     $('screen-end').focus({ preventScroll: true });
+  }
+
+  /* ---------- submit to team ---------- */
+  function renderSubmit(complete) {
+    var box = $('submit-area');
+    clear(box);
+    if (!complete) { box.hidden = true; return; }
+    box.hidden = false;
+    var sent = !!S.submittedAt;
+    var when = dateTime(S.submittedAt);
+    if (sent) {
+      box.appendChild(el('h2', { text: 'Gesendet' }));
+      box.appendChild(el('p', { role: 'status', text: 'Vielen Dank! Ihre Antworten wurden ' + (when ? 'am ' + when + ' ' : '') + 'an das Team gesendet.' }));
+      if (S.resubmit) {
+        box.appendChild(el('p', null, [
+          'Sie haben seitdem Angaben ge\u00e4ndert. ',
+          el('button', { type: 'button', class: 'submit-resend', text: 'Erneut senden', disabled: S.submitting, onclick: doSubmit })
+        ]));
+      }
+    } else {
+      box.appendChild(el('h2', { text: 'Alles bewertet' }));
+      box.appendChild(el('p', { text: S.mode === 'rubric' ? 'Alle Diagnosen sind vollst\u00e4ndig bewertet. Wenn Sie fertig sind, senden Sie Ihre Antworten bitte an das Team.' : 'Alle Diagnosen sind bewertet. Wenn Sie fertig sind, senden Sie Ihre Antworten bitte an das Team.' }));
+      box.appendChild(el('button', {
+        type: 'button', id: 'submit-btn', class: 'btn btn-primary', disabled: S.submitting,
+        text: S.submitting ? 'Wird gesendet \u2026' : 'Antworten an das Team senden', onclick: doSubmit
+      }));
+    }
+    if (S.submitError) box.appendChild(el('p', { class: 'submit-error', role: 'alert', text: S.submitError }));
+  }
+
+  function waitSaved(n) {
+    if (!S.saving || n > 100) return Promise.resolve();
+    return delay(200).then(function () { return waitSaved(n + 1); });
+  }
+
+  function doSubmit() {
+    if (S.submitting || !S.code) return;
+    var code = S.code;
+    S.submitting = true; S.submitError = '';
+    renderSubmit(true);
+    waitSaved(0).then(function () { return save({}); }).then(function () { return waitSaved(0); }).then(function () {
+      if (isDirty()) { var e = new Error('unsaved'); e.userMsg = 'Ihre \u00c4nderungen konnten nicht gespeichert werden. Bitte pr\u00fcfen Sie Ihre Internetverbindung und versuchen Sie es erneut.'; throw e; }
+      return api.submit(code);
+    }).then(function (res) {
+      if (S.code !== code) return;
+      if (res && res.ok) {
+        S.submittedAt = parseDate(res.submitted_at) || new Date();
+        S.resubmit = false;
+        return;
+      }
+      var err = res && res.error;
+      var e = new Error(err || 'submit_failed');
+      if (err === 'incomplete') e.userMsg = 'Es sind noch nicht alle Diagnosen vollst\u00e4ndig bewertet' + (res.missing ? ' (' + res.missing + ' offen)' : '') + '. Bitte erg\u00e4nzen Sie die fehlenden Angaben.';
+      else if (err === 'busy') e.userMsg = 'Der Server ist gerade ausgelastet. Bitte versuchen Sie es in einem Moment erneut.';
+      else e.userMsg = 'Das Senden ist fehlgeschlagen. Bitte versuchen Sie es sp\u00e4ter erneut.';
+      throw e;
+    }).catch(function (e) {
+      if (S.code !== code) return;
+      S.submitError = (e && e.userMsg) || 'Verbindung fehlgeschlagen. Bitte pr\u00fcfen Sie Ihre Internetverbindung und versuchen Sie es erneut.';
+    }).then(function () {
+      if (S.code !== code) return;
+      S.submitting = false;
+      if (S.step === endStep()) renderEnd();
+    });
   }
 
   /* ================= rubric mode ================= */
@@ -860,6 +961,7 @@
   function setReasoning(id, txt) { S.ratings[id].reasoning = txt; markDirty(id); }
   function markDirty(id) {
     S.dirty[id] = true;
+    if (S.submittedAt) S.resubmit = true;
     if (S.saveState !== 'error') S.saveState = 'dirty';
     persist();
     updateStatus();
@@ -928,6 +1030,7 @@
       stopTimer();
       lsDel(LS_LAST);
       S.code = null; S.dirty = {}; S.ratings = {}; S.mode = 'holistic'; S.rubric = null; S.items = [];
+      S.submittedAt = null; S.resubmit = false; S.submitting = false; S.submitError = '';
       showLogin('', '');
     };
     if (S.code && isDirty()) save({}).then(done); else done();

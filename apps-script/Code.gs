@@ -71,7 +71,7 @@ function loadHolistic_(code, judge) {
     };
   });
 
-  return json_({ ok: true, mode: 'holistic', label: String(judge.label), videos: videos, diagnoses: diagnoses, ratings: ratings });
+  return json_({ ok: true, mode: 'holistic', label: String(judge.label), videos: videos, diagnoses: diagnoses, ratings: ratings, submitted_at: submittedIso_(judge.submitted_at) });
 }
 
 function loadRubric_(code, coder) {
@@ -126,7 +126,7 @@ function loadRubric_(code, coder) {
 
   return json_({
     ok: true, mode: 'rubric', label: String(coder.label), coder: coderName,
-    rubric: rubric, items: items, ratings: ratings
+    rubric: rubric, items: items, ratings: ratings, submitted_at: submittedIso_(coder.submitted_at)
   });
 }
 
@@ -135,6 +135,21 @@ function doPost(e) {
   var locked = false;
   try {
     var body = JSON.parse((e && e.postData && e.postData.contents) || '{}');
+    if (body.action === 'submit') {
+      // "Antworten an das Team senden": only possible when everything is complete (checked here, server-side)
+      var sCode = String(body.code || '').trim();
+      var sJudge = findJudge_(sCode);
+      var sCoder = sJudge ? null : findRubricCoder_(sCode);
+      if (!sJudge && !sCoder) return json_({ ok: false, error: 'invalid_code' });
+      if (!lock.tryLock(20000)) return json_({ ok: false, error: 'busy' });
+      locked = true;
+      var missing = sJudge ? countMissingHolistic_(sCode) : countMissingRubric_(sCode, sCoder);
+      if (missing > 0) return json_({ ok: false, error: 'incomplete', missing: missing });
+      var nowS = new Date();
+      markSubmitted_(sJudge ? 'judges' : 'rubric_coders', sCode, nowS);
+      SpreadsheetApp.flush();
+      return json_({ ok: true, submitted_at: nowS.toISOString() });
+    }
     if (body.action !== 'save') return json_({ ok: false, error: 'bad_request' });
     var code = String(body.code || '').trim();
     var isJudge = !!findJudge_(code);
@@ -193,6 +208,79 @@ function doPost(e) {
 }
 
 /* ---------- helpers ---------- */
+
+// submitted_at cell (Date or text or empty) -> ISO string or ''
+function submittedIso_(v) {
+  if (v === undefined || v === null || v === '') return '';
+  if (v instanceof Date) return isNaN(v.getTime()) ? '' : v.toISOString();
+  return String(v).trim();
+}
+
+function isFilled_(v) {
+  return !(v === '' || v === null || v === undefined || String(v).trim() === '');
+}
+
+// Number of diagnoses without a rating 1-5 for this judge code.
+function countMissingHolistic_(code) {
+  var rated = {};
+  readTab_('ratings').forEach(function (r) {
+    if (String(r.code).trim() !== code) return;
+    var n = Number(r.rating);
+    if (isFilled_(r.rating) && isFinite(n) && Math.floor(n) === n && n >= 1 && n <= 5) rated[String(r.diag_id).trim()] = true;
+  });
+  var seen = {}, missing = 0;
+  readTab_('diagnoses').forEach(function (d) {
+    var id = String(d.diag_id).trim();
+    if (!id || seen[id]) return;
+    seen[id] = true;
+    if (!rated[id]) missing++;
+  });
+  return missing;
+}
+
+// Number of this coder's items with at least one empty required rubric field.
+function countMissingRubric_(code, coder) {
+  var coderName = String(coder.coder).trim();
+  var required = RUBRIC_NUM_FIELDS.concat(['plausibility']);
+  var byDiag = {};
+  tryReadTab_('rubric_ratings').forEach(function (r) {
+    if (String(r.code).trim() === code) byDiag[String(r.diag_id).trim()] = r;
+  });
+  var seen = {}, missing = 0;
+  tryReadTab_('rubric_items').forEach(function (it) {
+    if (String(it.coder).trim() !== coderName) return;
+    var id = String(it.diag_id).trim();
+    if (!id || seen[id]) return;
+    seen[id] = true;
+    var r = byDiag[id];
+    if (!r || !required.every(function (f) { return isFilled_(r[f]); })) missing++;
+  });
+  return missing;
+}
+
+// Writes the timestamp into the code's row of `judges` / `rubric_coders` (adds the header if needed).
+function markSubmitted_(tabName, code, now) {
+  var sheet = sheet_(tabName);
+  var head = headers_(sheet);
+  var codeCol = head.indexOf('code');
+  if (codeCol === -1) throw new Error(tabName + ' tab: missing column code');
+  var subCol = head.indexOf('submitted_at');
+  if (subCol === -1) {
+    subCol = head.length;
+    if (sheet.getLastColumn() === 0) subCol = 0;
+    sheet.getRange(1, subCol + 1).setValue('submitted_at');
+  }
+  var lastRow = sheet.getLastRow();
+  if (lastRow < 2) throw new Error(tabName + ' tab: no rows');
+  var codes = sheet.getRange(2, codeCol + 1, lastRow - 1, 1).getValues();
+  for (var i = 0; i < codes.length; i++) {
+    if (String(codes[i][0]).trim() === code) {
+      sheet.getRange(i + 2, subCol + 1).setValue(now);
+      return;
+    }
+  }
+  throw new Error(tabName + ' tab: code row not found');
+}
 
 function json_(obj) {
   return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
