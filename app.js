@@ -481,11 +481,20 @@
         if (S.ratings[d.diag_id].rating === '') open.push({ step: vi + 1, id: d.diag_id, label: 'Video ' + (vi + 1) + ', Diagnose ' + (di + 1) });
       });
     });
+    var total = S.mode === 'rubric' ? S.items.length : S.diagnoses.length;
+    $('screen-end').classList.toggle('end-incomplete', open.length > 0);
+    if (open.length) {
+      $('end-title').textContent = 'Noch nicht ganz fertig';
+      $('end-text').textContent = 'Danke f\u00fcr Ihre bisherige Arbeit! Ihre Bewertungen sind gespeichert, aber ' + (open.length === 1 ? 'eine Diagnose ist' : open.length + ' von ' + total + ' Diagnosen sind') + ' noch nicht vollst\u00e4ndig bewertet. Bitte holen Sie das nach und senden Sie danach Ihre Antworten an das Team.';
+    } else {
+      $('end-title').textContent = 'Vielen Dank!';
+      $('end-text').textContent = 'Ihre Bewertungen sind gespeichert. Mit Ihrem Code k\u00f6nnen Sie jederzeit zur\u00fcckkehren und Angaben \u00e4ndern.';
+    }
     var box = $('open-items');
     clear(box);
     if (open.length) {
       box.hidden = false;
-      box.appendChild(el('h2', { text: 'Noch offen' }));
+      box.appendChild(el('h2', { text: 'Noch offen: ' + open.length + ' von ' + total }));
       var ul = el('ul');
       open.forEach(function (o) {
         var a = el('a', { href: '#', text: o.label, onclick: function (e) { e.preventDefault(); goto(o.step, o.id); } });
@@ -505,8 +514,14 @@
   function renderSubmit(complete) {
     var box = $('submit-area');
     clear(box);
-    if (!complete) { box.hidden = true; return; }
     box.hidden = false;
+    box.classList.toggle('submit-locked', !complete);
+    if (!complete) {
+      box.appendChild(el('h2', { text: 'Antworten senden' }));
+      box.appendChild(el('p', { text: 'Der Knopf wird aktiv, sobald alle Diagnosen vollst\u00e4ndig bewertet sind.' }));
+      box.appendChild(el('button', { type: 'button', class: 'btn btn-primary', disabled: true, text: 'Antworten an das Team senden' }));
+      return;
+    }
     var sent = !!S.submittedAt;
     var when = dateTime(S.submittedAt);
     if (sent) {
