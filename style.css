@@ -175,3 +175,95 @@ fieldset.rating legend { padding: 0; margin-bottom: 8px; font-weight: 700; color
   .cover h1 { font-size: 2.2rem; }
 }
 .video-note { margin: 0 0 12px; color: var(--muted); }
+
+/* ---------- Rubric rating mode ---------- */
+.stepper-wrap.static { position: static; }
+.stepper.compact { gap: 5px; }
+.stepper.compact button { min-width: 36px; height: 32px; padding: 0 8px; border-radius: 16px; font-size: .9rem; }
+.stepper.compact button.done:not(.current) { background: #E6F4EC; }
+.stepper.compact button.partial:not(.current) { border-style: dashed; border-color: #d97706; color: #8a4b00; }
+.stepper.compact .tick { margin-left: 2px; font-size: .75rem; }
+.stepper-legend { max-width: 960px; margin: 0 auto; padding: 0 24px 10px; font-size: .82rem; color: var(--muted); }
+
+.rubric-intro { max-width: 70ch; }
+.pl { white-space: pre-line; }
+.card .btn { margin-top: 2px; }
+
+.comp {
+  background: #fff; border: 1px solid var(--line); border-left: 6px solid var(--teal); border-radius: 4px;
+  padding: 16px 20px 20px; margin-bottom: 20px; box-shadow: 0 1px 2px rgba(0,0,0,.05);
+}
+.comp-title { font-family: 'Roboto Condensed', Arial, sans-serif; font-size: 1.3rem; color: var(--teal); margin: 0 0 .5em; line-height: 1.25; }
+.comp-scale { display: inline-block; margin-left: 12px; padding: 1px 10px; border-radius: 12px; background: var(--panel); color: var(--muted); font-size: .85rem; font-weight: 400; white-space: nowrap; vertical-align: middle; }
+.comp label.reason-label { display: block; font-weight: 700; color: var(--ink); margin-bottom: 6px; }
+.comp textarea {
+  width: 100%; min-height: 56px; padding: 10px 12px; font: inherit; color: var(--ink);
+  border: 1px solid var(--line); border-radius: 4px; background: #fff; resize: vertical;
+}
+.comp fieldset.rating { border: 0; margin: 14px 0 6px; padding: 0; min-width: 0; }
+.comp fieldset.rating legend { padding: 0; margin-bottom: 8px; font-weight: 700; color: var(--ink); font-size: 1.02rem; }
+.comp-input { margin-top: 12px; }
+
+.rubric-details { background: var(--panel); border-radius: 4px; margin: 0 0 6px; }
+.rubric-details summary { cursor: pointer; padding: 8px 14px; font-weight: 700; color: var(--blue); font-family: 'Roboto Condensed', Arial, sans-serif; }
+.rubric-details[open] summary { border-bottom: 1px solid var(--line); }
+.rubric-body { padding: 10px 14px 14px; font-size: .95rem; }
+.rubric-body h5 { margin: 14px 0 6px; font-family: 'Roboto Condensed', Arial, sans-serif; font-size: 1rem; color: var(--ink); }
+.rubric-body p { margin: 0 0 8px; }
+.rubric-body ol { margin: 0 0 8px; padding-left: 1.4em; }
+.rubric-body li { margin-bottom: 6px; }
+.rtable-wrap { overflow-x: auto; }
+.rtable { width: 100%; border-collapse: collapse; background: #fff; }
+.rtable th, .rtable td { padding: 7px 10px; border: 1px solid var(--line); text-align: left; vertical-align: top; }
+.rtable th { background: #E8EEEC; font-family: 'Roboto Condensed', Arial, sans-serif; color: var(--ink); }
+
+/* segmented radios (reuse .rate / .face) */
+.seg { display: grid; grid-template-columns: repeat(auto-fit, minmax(118px, 1fr)); gap: 10px; }
+.seg .rate .face { min-height: 70px; }
+
+/* C1 checkboxes */
+.chk { display: flex; align-items: center; gap: 12px; padding: 10px 14px; margin-bottom: 8px; background: #fff; border: 2px solid var(--line); border-radius: 6px; cursor: pointer; color: var(--ink); }
+.chk:hover { border-color: var(--blue); }
+.chk input { width: 22px; height: 22px; flex: none; margin: 0; accent-color: var(--blue); }
+.chk:has(input:checked) { border-color: var(--blue); background: #E8F0F8; }
+.chk-none { border-style: dashed; color: var(--muted); }
+.c1-hint { margin: 4px 0 0; font-size: .88rem; color: var(--muted); }
+
+/* C4 tree */
+.tree { margin-top: 4px; }
+.tq { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 12px 14px; margin-bottom: 10px; }
+.tq.answered { background: #fff; }
+.tq-head { display: flex; align-items: baseline; gap: 10px; color: var(--ink); }
+.tq-n { flex: none; font-family: 'Roboto Condensed', Arial, sans-serif; font-weight: 700; color: #fff; background: var(--teal); border-radius: 12px; padding: 0 9px; font-size: .9rem; }
+.tq-help { margin: 6px 0 10px; color: var(--muted); font-size: .93rem; }
+.yn-row { display: flex; gap: 10px; }
+.yn { min-width: 88px; padding: 8px 20px; border-radius: 6px; border: 2px solid var(--line); background: #fff; color: var(--ink); font: inherit; font-weight: 700; cursor: pointer; }
+.yn:hover { border-color: var(--blue); }
+.yn.on { color: #fff; }
+.yn-ja.on { background: var(--green); border-color: var(--green); }
+.yn-nein.on { background: #A33A00; border-color: #A33A00; }
+.tree-result { margin: 12px 0 4px; padding: 10px 14px; border-left: 6px solid var(--blue); background: #E8F0F8; border-radius: 4px; }
+.tr-level, .tr-none { margin: 0 0 8px; color: var(--ink); }
+.tr-none { color: var(--muted); }
+.toulmin { display: flex; flex-wrap: wrap; gap: 8px; }
+.tb { display: inline-block; padding: 2px 12px; border-radius: 12px; font-size: .85rem; font-weight: 700; font-family: 'Roboto Condensed', Arial, sans-serif; color: #fff; }
+.b-claim { background: #2563eb; }
+.b-grounds { background: #059669; }
+.b-warrant { background: #d97706; }
+.b-rebuttal { background: #c026d3; }
+.b-wr { background: linear-gradient(90deg, #d97706 50%, #c026d3 50%); }
+.tb.off { background: #fff; color: var(--muted); border: 1px dashed var(--line); font-weight: 400; }
+
+@media (max-width: 600px) {
+  .stepper-legend { padding: 0 16px 10px; }
+  .stepper { padding-left: 16px; padding-right: 16px; }
+  .comp { padding: 14px 14px 16px; }
+  .comp-scale { margin: 4px 0 0; display: block; width: fit-content; white-space: normal; }
+  .seg { grid-template-columns: repeat(2, 1fr); gap: 8px; }
+  .rtable thead { display: none; }
+  .rtable, .rtable tbody, .rtable tr, .rtable td { display: block; width: 100%; }
+  .rtable tr { border: 1px solid var(--line); margin-bottom: 8px; }
+  .rtable td { border: 0; border-bottom: 1px solid #E8EEEC; }
+  .rtable td:last-child { border-bottom: 0; }
+  .yn-row .yn { flex: 1; }
+}

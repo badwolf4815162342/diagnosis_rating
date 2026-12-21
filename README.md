@@ -34,3 +34,15 @@ private Google Sheet that the page talks to through a Google Apps Script web app
 - Video links ending in `.mp4`, `.mov` or `.webm` are played inside the page; there is always an
   "Video in neuem Tab öffnen" button as a fallback (some hosts block embedding).
 - The repository is public, so the judges' codes must only live in the Google Sheet.
+
+## Rubric rating mode (second mode)
+The same page also serves the final rubric rating. A code that is listed in the `rubric_coders` tab opens the
+rubric mode instead of the holistic mode (codes are looked up in `judges` first, then in `rubric_coders`).
+- Extra Sheet tabs: `rubric_coders`, `rubric_items`, `rubric`, `rubric_ratings` (plus a `case_id` column in `videos`).
+  Import the matching CSVs like the others. The rubric text and the diagnoses live **only in the Sheet** and are
+  delivered through the API after login; they are not part of this repository.
+- After changing `Code.gs` create a new version of the deployment (see above).
+- Ratings land in `rubric_ratings` (one row per code and diagnosis, upserted). `participant_uid` and `shared` from
+  `rubric_items` are never sent to the browser.
+- In local test mode (no `API_URL`) any code starting with `test-rubric` opens the rubric mode with a short fake
+  placeholder rubric and four fake diagnoses.
