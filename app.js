@@ -702,7 +702,7 @@
     page.appendChild(compSection('C1', 'Komponente 1', c1Input(id)));
     page.appendChild(compSection('C2', 'Komponente 2', levelRadios(id, 'technical', 'C2', ['2', '1', '0'], 'Bewertung Komponente 2')));
     page.appendChild(compSection('C3', 'Komponente 3', levelRadios(id, 'specificity', 'C3', ['2', '1', '0'], 'Bewertung Komponente 3')));
-    page.appendChild(compSection('C4', 'Komponente 4', c4Input(id)));
+    page.appendChild(compSection('C4', 'Komponente 4', levelRadios(id, 'reasoning', 'C4', ['3', '2', '1', '0'], 'Bewertung Komponente 4')));
     page.appendChild(compSection('C5', 'Komponente 5', c5Input(id)));
     var ta = el('textarea', { id: 'note-' + id, rows: '3', maxlength: '5000' });
     ta.value = S.ratings[id].note;
@@ -863,93 +863,6 @@
     box.appendChild(hint);
     box.appendChild(reset);
     sync();
-    return box;
-  }
-
-  /* C4: interactive decision tree + manual override */
-  function c4Input(id) {
-    var st = S.ratings[id];
-    var C = comp('C4');
-    var Q = (C && C.tree.length) ? C.tree : [];
-    var box = el('div', { class: 'tree' });
-    function qkey(i) { return Q[i].key || ('Q' + (i + 1)); }
-    function parsePath(p) {
-      var out = [];
-      if (!p || p === 'manuell') return out;
-      var parts = p.split(';');
-      for (var k = 0; k < parts.length && k < Q.length; k++) {
-        var m = /^(.+):(ja|nein)$/.exec(parts[k]);
-        if (!m || m[1] !== qkey(k)) break;
-        out.push({ a: m[2] });
-        if (m[2] === 'nein') break;
-      }
-      return out;
-    }
-    function outcome(steps) {
-      if (!steps.length) return '';
-      var last = steps.length - 1;
-      if (steps[last].a === 'nein') {
-        var n = Number(Q[last].example);
-        return isFinite(n) ? n : last;
-      }
-      return steps.length === Q.length ? 3 : '';
-    }
-    function answer(i, a) {
-      var steps = parsePath(st.reasoning_path).slice(0, i);
-      steps.push({ a: a });
-      st.reasoning_path = steps.map(function (s, k) { return qkey(k) + ':' + s.a; }).join(';');
-      st.reasoning = outcome(steps);
-      markDirty(id); draw();
-    }
-    function toulmin(level) {
-      var L = level === '' ? -1 : level;
-      function b(cls, text, on) { return el('span', { class: 'tb b-' + cls + (on ? ' on' : ' off'), text: text }); }
-      return el('div', { class: 'toulmin', 'aria-label': 'Toulmin-Elemente' }, [
-        b('claim', 'Claim', L >= 1), b('grounds', 'Grounds', L >= 2), b('wr', 'Warrant / Rebuttal', L >= 3)
-      ]);
-    }
-    function draw() {
-      clear(box);
-      var steps = parsePath(st.reasoning_path);
-      var manual = st.reasoning_path === 'manuell';
-      if (!Q.length) box.appendChild(el('p', { class: 'video-note', text: 'Kein Entscheidungsbaum in der Rubrik gefunden. Bitte Stufe manuell w\u00e4hlen.' }));
-      Q.forEach(function (q, i) {
-        if (i > 0 && !(steps[i - 1] && steps[i - 1].a === 'ja')) return;
-        var s = steps[i];
-        function ans(a, text) {
-          return el('button', {
-            type: 'button', class: 'yn yn-' + a + (s && s.a === a ? ' on' : ''), text: text,
-            'aria-pressed': s && s.a === a ? 'true' : 'false', onclick: function () { answer(i, a); }
-          });
-        }
-        box.appendChild(el('div', { class: 'tq' + (s ? ' answered' : '') }, [
-          el('div', { class: 'tq-head' }, [el('span', { class: 'tq-n', text: qkey(i) }), el('strong', { text: q.label })]),
-          q.text ? el('p', { class: 'tq-help pl', text: q.text }) : null,
-          el('div', { class: 'yn-row' }, [ans('ja', 'Ja'), ans('nein', 'Nein')])
-        ]));
-      });
-      var lvl = st.reasoning;
-      var res = el('div', { class: 'tree-result' });
-      if (lvl === '') {
-        res.appendChild(el('p', { class: 'tr-none', text: 'Noch kein Ergebnis \u2013 Fragen beantworten oder Stufe manuell festlegen.' }));
-      } else {
-        var ll = levelLabel('C4', lvl);
-        res.appendChild(el('p', { class: 'tr-level' }, [strong('Ergebnis: Stufe ' + lvl), ll ? ' \u2013 ' + ll : '', manual ? el('em', { text: ' (manuell festgelegt)' }) : null]));
-      }
-      res.appendChild(toulmin(lvl));
-      box.appendChild(res);
-      var opts = [0, 1, 2, 3].map(function (k) { return { v: String(k), num: String(k), sub: levelLabel('C4', k) }; });
-      var g = radioGroup('rr-' + id + '-reasoning', opts, lvl === '' ? '' : String(lvl), function (v) {
-        st.reasoning = Number(v); st.reasoning_path = 'manuell';
-        markDirty(id); draw();
-      }, false);
-      box.appendChild(el('fieldset', { class: 'rating' }, [el('legend', { text: 'Stufe manuell festlegen (\u00fcberschreibt den Baum)' }), g.node]));
-      box.appendChild(el('button', {
-        type: 'button', class: 'reset-rating', text: 'Baum zur\u00fccksetzen',
-        onclick: function () { st.reasoning = ''; st.reasoning_path = ''; markDirty(id); draw(); }
-      }));
-    }
-    draw();
     return box;
   }
 
