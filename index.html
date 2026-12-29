@@ -37,6 +37,7 @@
         </div>
         <div class="band-user">
           <span id="user-label"></span>
+          <a href="#" id="round-link" hidden>Runde wechseln</a>
           <a href="#" id="logout-link">Abmelden</a>
         </div>
       </div>
@@ -46,7 +47,7 @@
       <p id="stepper-legend" class="stepper-legend" hidden></p>
     </nav>
     <main id="page" class="content" tabindex="-1"></main>
-    <footer class="footbar">
+    <footer class="footbar" id="footbar">
       <div class="footbar-inner">
         <button type="button" id="btn-back" class="btn btn-secondary">Zurück</button>
         <div class="save-area">
@@ -62,6 +63,7 @@
   <main id="screen-end" class="cover" hidden tabindex="-1">
     <div class="cover-inner">
       <p class="kicker">Projekt A04 · Diagnosequalität</p>
+      <p id="end-round" class="end-round" hidden></p>
       <h1 id="end-title">Vielen Dank!</h1>
       <p id="end-text" class="cover-text">Ihre Bewertungen sind gespeichert. Sie können das Fenster jetzt schließen. Mit Ihrem Code können Sie jederzeit zurückkehren und Angaben ändern.</p>
       <div id="open-items" class="open-items" hidden></div>
@@ -69,6 +71,7 @@
       <p id="end-status" class="end-status" role="status" aria-live="polite"></p>
       <div class="end-actions">
         <button type="button" id="end-back" class="btn btn-light">Zurück zu den Videos</button>
+        <a href="#" id="end-rounds" class="end-logout" hidden>Runde wechseln</a>
         <a href="#" id="end-logout" class="end-logout">Abmelden</a>
       </div>
     </div>

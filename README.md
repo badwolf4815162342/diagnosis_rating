@@ -36,13 +36,49 @@ private Google Sheet that the page talks to through a Google Apps Script web app
 - The repository is public, so the judges' codes must only live in the Google Sheet.
 
 ## Rubric rating mode (second mode)
-The same page also serves the final rubric rating. A code that is listed in the `rubric_coders` tab opens the
+The same page also serves the rubric rating. A code that is listed in the `rubric_coders` tab opens the
 rubric mode instead of the holistic mode (codes are looked up in `judges` first, then in `rubric_coders`).
-- Extra Sheet tabs: `rubric_coders`, `rubric_items`, `rubric`, `rubric_ratings` (plus a `case_id` column in `videos`).
-  Import the matching CSVs like the others. The rubric text and the diagnoses live **only in the Sheet** and are
-  delivered through the API after login; they are not part of this repository.
-- After changing `Code.gs` create a new version of the deployment (see above).
-- Ratings land in `rubric_ratings` (one row per code and diagnosis, upserted). `participant_uid` and `shared` from
-  `rubric_items` are never sent to the browser.
-- In local test mode (no `API_URL`) any code starting with `test-rubric` opens the rubric mode with a short fake
-  placeholder rubric and four fake diagnoses.
+The rubric texts and the diagnoses live **only in the Sheet** and are delivered through the API after login;
+they are not part of this repository.
+
+### Coding rounds
+After login the coder picks one of three rounds (same people and codes for all three). The header shows the
+round, and "Runde wechseln" leads back to the selection.
+
+| Round | Diagnoses (`rubric_items.round`) | Rubric tab | Ratings tab | `rubric_coders` column |
+|---|---|---|---|---|
+| Pilot Coding I | `pilot` | `rubric_pilot1` | `rubric_ratings_pilot1` | `submitted_at_pilot1` |
+| Pilot Coding II | `pilot` | `rubric_pilot2` | `rubric_ratings_pilot2` | `submitted_at_pilot2` |
+| Final Coding | `final` | `rubric_final` | `rubric_ratings` | `submitted_at` |
+
+### Sheet tabs
+- `rubric_coders`: `code`, `label`, `coder`, `active` (and the `submitted_at*` columns, added automatically).
+- `rubric_items`: the diagnoses per coder, with a column `round` = `pilot` or `final` (empty counts as `final`).
+  Pilot diagnoses need a row for coder A **and** for coder B; `order` is the order within the round.
+- `rubric_pilot1`, `rubric_pilot2`, `rubric_final`: same columns (`component`, `kind`, `key`, `label`, `text`,
+  `example`). A missing or empty round tab falls back to a tab `rubric`.
+- `rubric_ratings*`: one row per code and diagnosis (upserted). A missing tab is created with its header row
+  on the first save.
+- `videos` needs a `case_id` column. A case without a video link shows "Kein Video-Link hinterlegt".
+- `participant_uid` and `shared` from `rubric_items` are never sent to the browser.
+
+### Pilot Coding II
+- Pilot diagnoses without a Pilot II rating are pre-filled with the coder's Pilot I rating when the round is
+  opened, and saved to `rubric_ratings_pilot2`. Stored Pilot II ratings are never overwritten by this, and
+  `rubric_ratings_pilot1` stays as it is. Start Pilot II only after Pilot I is finished: an item that was
+  pre-filled from a half-done Pilot I rating is not updated again.
+- Rubric rows that differ from `rubric_pilot1` are shown in red ("geändert" / "entfernt"), and the component
+  gets a "Rubrik geändert" badge. This happens only in Pilot Coding II.
+- Rows are matched by `component`, `kind`, `key` and their position among rows with the same three. Inserting
+  or reordering rows with an empty `key` (rules, descriptions) in the middle therefore marks the following
+  ones as changed too; add new rows at the end of their group.
+
+### Updating
+- Changed `Code.gs`? Create a new version of the deployment (Deploy ▸ Manage deployments ▸ edit ▸ Version:
+  New version ▸ Deploy). Do this together with publishing the web page: the page refuses rubric logins
+  against an older backend.
+- Changed a rubric or diagnoses? No redeploy needed, coders just reload the page.
+
+### Local test mode
+Without an `API_URL` any code starting with `test-rubric` opens the rubric mode with short fake placeholder
+rubrics, three fake pilot and four fake final diagnoses.

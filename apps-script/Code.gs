@@ -12,16 +12,24 @@
  *
  * case_id and participant_uid from the `diagnoses` tab are never returned to the browser.
  *
- * Second mode "rubric rating" (extra tabs: rubric_coders, rubric_items, rubric, rubric_ratings,
- * plus a case_id column in `videos`): a code found in `rubric_coders` loads the rubric, the coder's
- * own diagnoses (in their order) and saves into `rubric_ratings`. participant_uid and shared from
- * `rubric_items` are never returned to the browser.
+ * Second mode "rubric rating" (extra tabs: rubric_coders, rubric_items, rubric_pilot1,
+ * rubric_pilot2, rubric_final, rubric_ratings*, plus a case_id column in `videos`): a code found in
+ * `rubric_coders` loads the rubrics and the coder's own diagnoses (in their order). There are three
+ * rounds (see RUBRIC_ROUNDS), each with its own rubric tab, ratings tab and submitted_at column.
+ * A missing rubric_<round> tab falls back to the tab `rubric`; ratings tabs are created on first save.
+ * participant_uid and shared from `rubric_items` are never returned to the browser.
  */
 
 var MAX_REASONING = 5000;
 var RUBRIC_NUM_FIELDS = ['error', 'cause', 'process', 'motivation', 'technical', 'specificity', 'reasoning'];
 var RUBRIC_TEXT_FIELDS = ['reasoning_path', 'central_finding', 'note'];
 var RUBRIC_COLS = ['saved_at', 'code', 'diag_id'].concat(RUBRIC_NUM_FIELDS, ['plausibility'], RUBRIC_TEXT_FIELDS);
+// items = value of the `round` column in `rubric_items` (empty counts as 'final')
+var RUBRIC_ROUNDS = {
+  pilot1: { items: 'pilot', rubric: 'rubric_pilot1', ratings: 'rubric_ratings_pilot1', submitted: 'submitted_at_pilot1' },
+  pilot2: { items: 'pilot', rubric: 'rubric_pilot2', ratings: 'rubric_ratings_pilot2', submitted: 'submitted_at_pilot2' },
+  final: { items: 'final', rubric: 'rubric_final', ratings: 'rubric_ratings', submitted: 'submitted_at' }
+};
 
 function doGet(e) {
   try {
@@ -39,7 +47,11 @@ function doGet(e) {
 }
 
 function loadHolistic_(code, judge) {
-  var videos = readTab_('videos').map(function (r) {
+  // Rows without a page number only provide a video link for the rubric rounds
+  // (e.g. pilot cases); they are not shown as holistic pages.
+  var videos = readTab_('videos').filter(function (r) {
+    return String(r.page === undefined || r.page === null ? '' : r.page).trim() !== '';
+  }).map(function (r) {
     return {
       video_id: String(r.video_id).trim(),
       page: Number(r.page),
@@ -84,20 +96,41 @@ function loadRubric_(code, coder) {
   });
 
   // participant_uid and shared are deliberately not sent
-  var items = readTab_('rubric_items').filter(function (r) {
-    return String(r.coder).trim() === coderName;
-  }).map(function (r) {
+  var items = { pilot: [], final: [] };
+  coderItems_(coderName).forEach(function (r) {
     var caseId = String(r.case_id === undefined || r.case_id === null ? '' : r.case_id).trim();
-    return {
+    items[itemRound_(r)].push({
       diag_id: String(r.diag_id).trim(),
       order: Number(r.order),
       case_id: caseId,
       text: String(r.text === undefined || r.text === null ? '' : r.text),
       video_url: caseUrl[caseId] || ''
-    };
-  }).sort(function (a, b) { return a.order - b.order; });
+    });
+  });
+  Object.keys(items).forEach(function (k) {
+    items[k].sort(function (a, b) { return a.order - b.order; });
+  });
 
-  var rubric = readTab_('rubric').map(function (r) {
+  var rubrics = {}, ratings = {}, submitted = {};
+  Object.keys(RUBRIC_ROUNDS).forEach(function (round) {
+    var spec = RUBRIC_ROUNDS[round];
+    rubrics[round] = readRubric_(spec.rubric);
+    ratings[round] = readRubricRatings_(spec.ratings, code);
+    submitted[round] = submittedIso_(coder[spec.submitted]);
+  });
+
+  return json_({
+    ok: true, mode: 'rubric', label: String(coder.label), coder: coderName,
+    rubrics: rubrics, items: items, ratings: ratings, submitted_at: submitted
+  });
+}
+
+// Rubric rows of a round tab; falls back to the tab `rubric` if the round tab is missing or empty.
+function readRubric_(tabName) {
+  var rows = tryReadTab_(tabName);
+  if (!rows.length) rows = tryReadTab_('rubric');
+  if (!rows.length) throw new Error('Missing rubric tab: ' + tabName);
+  return rows.map(function (r) {
     return {
       component: String(r.component === undefined || r.component === null ? '' : r.component).trim(),
       kind: String(r.kind === undefined || r.kind === null ? '' : r.kind).trim(),
@@ -107,9 +140,12 @@ function loadRubric_(code, coder) {
       example: String(r.example === undefined || r.example === null ? '' : r.example)
     };
   });
+}
 
+// diag_id -> rating of this code in one ratings tab (no tab yet = no ratings).
+function readRubricRatings_(tabName, code) {
   var ratings = {};
-  readTab_('rubric_ratings').forEach(function (r) {
+  tryReadTab_(tabName).forEach(function (r) {
     if (String(r.code).trim() !== code) return;
     var o = {};
     RUBRIC_NUM_FIELDS.forEach(function (f) {
@@ -123,11 +159,7 @@ function loadRubric_(code, coder) {
     });
     ratings[String(r.diag_id).trim()] = o;
   });
-
-  return json_({
-    ok: true, mode: 'rubric', label: String(coder.label), coder: coderName,
-    rubric: rubric, items: items, ratings: ratings, submitted_at: submittedIso_(coder.submitted_at)
-  });
+  return ratings;
 }
 
 function doPost(e) {
@@ -141,12 +173,14 @@ function doPost(e) {
       var sJudge = findJudge_(sCode);
       var sCoder = sJudge ? null : findRubricCoder_(sCode);
       if (!sJudge && !sCoder) return json_({ ok: false, error: 'invalid_code' });
+      var sRound = sCoder ? roundKey_(body.round) : null;
+      if (sCoder && !sRound) return json_({ ok: false, error: 'bad_request' });
       if (!lock.tryLock(20000)) return json_({ ok: false, error: 'busy' });
       locked = true;
-      var missing = sJudge ? countMissingHolistic_(sCode) : countMissingRubric_(sCode, sCoder);
-      if (missing > 0) return json_({ ok: false, error: 'incomplete', missing: missing });
+      var missing = sJudge ? countMissingHolistic_(sCode) : countMissingRubric_(sCode, sCoder, sRound);
+      if (missing !== 0) return json_({ ok: false, error: 'incomplete', missing: Math.max(missing, 0) });
       var nowS = new Date();
-      markSubmitted_(sJudge ? 'judges' : 'rubric_coders', sCode, nowS);
+      markSubmitted_(sJudge ? 'judges' : 'rubric_coders', sCode, nowS, sJudge ? 'submitted_at' : RUBRIC_ROUNDS[sRound].submitted);
       SpreadsheetApp.flush();
       return json_({ ok: true, submitted_at: nowS.toISOString() });
     }
@@ -159,12 +193,17 @@ function doPost(e) {
     if (!incoming || typeof incoming !== 'object') return json_({ ok: false, error: 'bad_request' });
 
     if (coder) {
-      var cleanRubric = validateRubric_(coder, incoming);
+      var round = roundKey_(body.round);
+      if (!round) return json_({ ok: false, error: 'bad_request' });
+      var cleanRubric = validateRubric_(coder, incoming, round);
       if (cleanRubric.error) return json_({ ok: false, error: cleanRubric.error });
       if (!lock.tryLock(20000)) return json_({ ok: false, error: 'busy' });
       locked = true;
       var nowR = new Date();
-      upsertRubricRatings_(code, cleanRubric.clean, nowR);
+      // ids listed in `prefill` are untouched copies from Pilot Coding I: never overwrite a stored row with them
+      var onlyNew = {};
+      if (Array.isArray(body.prefill)) body.prefill.forEach(function (id) { onlyNew[String(id)] = true; });
+      upsertRubricRatings_(code, cleanRubric.clean, nowR, RUBRIC_ROUNDS[round].ratings, onlyNew);
       SpreadsheetApp.flush();
       return json_({ ok: true, saved_at: nowR.toISOString() });
     }
@@ -238,37 +277,56 @@ function countMissingHolistic_(code) {
   return missing;
 }
 
-// Number of this coder's items with at least one empty required rubric field.
-function countMissingRubric_(code, coder) {
-  var coderName = String(coder.coder).trim();
+// Round key of a request; no round = final (requests from before there were rounds). null = unknown.
+function roundKey_(v) {
+  if (v === undefined || v === null || v === '') return 'final';
+  var k = String(v);
+  return Object.prototype.hasOwnProperty.call(RUBRIC_ROUNDS, k) ? k : null;
+}
+
+// 'pilot' or 'final' for a `rubric_items` row (empty = final).
+function itemRound_(r) {
+  return /^\s*pilot/i.test(String(r.round === undefined || r.round === null ? '' : r.round)) ? 'pilot' : 'final';
+}
+
+// This coder's rows of `rubric_items`; with itemRound only those of 'pilot' / 'final'.
+function coderItems_(coderName, itemRound) {
+  return tryReadTab_('rubric_items').filter(function (r) {
+    return String(r.coder).trim() === coderName && (!itemRound || itemRound_(r) === itemRound);
+  });
+}
+
+// Number of this coder's items of the round with at least one empty required rubric field
+// (-1 if the round has no items at all).
+function countMissingRubric_(code, coder, round) {
   var required = RUBRIC_NUM_FIELDS.concat(['plausibility']);
   var byDiag = {};
-  tryReadTab_('rubric_ratings').forEach(function (r) {
+  tryReadTab_(RUBRIC_ROUNDS[round].ratings).forEach(function (r) {
     if (String(r.code).trim() === code) byDiag[String(r.diag_id).trim()] = r;
   });
-  var seen = {}, missing = 0;
-  tryReadTab_('rubric_items').forEach(function (it) {
-    if (String(it.coder).trim() !== coderName) return;
+  var seen = {}, total = 0, missing = 0;
+  coderItems_(String(coder.coder).trim(), RUBRIC_ROUNDS[round].items).forEach(function (it) {
     var id = String(it.diag_id).trim();
     if (!id || seen[id]) return;
     seen[id] = true;
+    total++;
     var r = byDiag[id];
     if (!r || !required.every(function (f) { return isFilled_(r[f]); })) missing++;
   });
-  return missing;
+  return total ? missing : -1;
 }
 
 // Writes the timestamp into the code's row of `judges` / `rubric_coders` (adds the header if needed).
-function markSubmitted_(tabName, code, now) {
+function markSubmitted_(tabName, code, now, colName) {
   var sheet = sheet_(tabName);
   var head = headers_(sheet);
   var codeCol = head.indexOf('code');
   if (codeCol === -1) throw new Error(tabName + ' tab: missing column code');
-  var subCol = head.indexOf('submitted_at');
+  var subCol = head.indexOf(colName);
   if (subCol === -1) {
     subCol = head.length;
     if (sheet.getLastColumn() === 0) subCol = 0;
-    sheet.getRange(1, subCol + 1).setValue('submitted_at');
+    sheet.getRange(1, subCol + 1).setValue(colName);
   }
   var lastRow = sheet.getLastRow();
   if (lastRow < 2) throw new Error(tabName + ' tab: no rows');
@@ -396,20 +454,19 @@ function rubricInt_(v, allowed) {
   return n;
 }
 
-// Validates incoming rubric ratings against the coder's own diag_ids.
+// Validates incoming rubric ratings against the coder's own diag_ids of that round.
 // Returns {clean} or {error}.
-function validateRubric_(coder, incoming) {
-  var coderName = String(coder.coder).trim();
+function validateRubric_(coder, incoming, round) {
   var validIds = {};
-  tryReadTab_('rubric_items').forEach(function (r) {
-    if (String(r.coder).trim() === coderName) validIds[String(r.diag_id).trim()] = true;
+  coderItems_(String(coder.coder).trim(), RUBRIC_ROUNDS[round].items).forEach(function (r) {
+    validIds[String(r.diag_id).trim()] = true;
   });
   var limits = { error: [0, 1], cause: [0, 1], process: [0, 1], motivation: [0, 1], technical: [0, 1, 2], specificity: [0, 1, 2], reasoning: [0, 1, 2, 3] };
   var clean = {};
   var ids = Object.keys(incoming);
   for (var i = 0; i < ids.length; i++) {
     var id = ids[i];
-    if (!validIds[id]) return { error: 'unknown_diag' };
+    if (!Object.prototype.hasOwnProperty.call(validIds, id)) return { error: 'unknown_diag' };
     var item = incoming[id] || {};
     var o = {};
     for (var k = 0; k < RUBRIC_NUM_FIELDS.length; k++) {
@@ -436,14 +493,28 @@ function validateRubric_(coder, incoming) {
   return { clean: clean };
 }
 
-// One row per code x diag_id in `rubric_ratings`; update if present, append otherwise.
-function upsertRubricRatings_(code, clean, now) {
-  var sheet = sheet_('rubric_ratings');
+// Ratings tab of a round; created with the header row if it does not exist yet (call under the lock).
+function ratingsSheet_(tabName) {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheet = ss.getSheetByName(tabName);
+  if (!sheet) {
+    // place the Pilot II tab right next to the Pilot I tab, so the two are easy to compare
+    var before = tabName === RUBRIC_ROUNDS.pilot2.ratings ? ss.getSheetByName(RUBRIC_ROUNDS.pilot1.ratings) : null;
+    sheet = before ? ss.insertSheet(tabName, before.getIndex()) : ss.insertSheet(tabName);
+  }
+  if (sheet.getLastRow() === 0) sheet.getRange(1, 1, 1, RUBRIC_COLS.length).setValues([RUBRIC_COLS]);
+  return sheet;
+}
+
+// One row per code x diag_id in the round's ratings tab; update if present, append otherwise.
+// Ids in onlyNew are only appended, never written over an existing row.
+function upsertRubricRatings_(code, clean, now, tabName, onlyNew) {
+  var sheet = ratingsSheet_(tabName);
   var head = headers_(sheet);
   var col = {};
   head.forEach(function (h, i) { col[h] = i; });
   RUBRIC_COLS.forEach(function (h) {
-    if (col[h] === undefined) throw new Error('rubric_ratings tab: missing column ' + h);
+    if (col[h] === undefined) throw new Error(tabName + ' tab: missing column ' + h);
   });
 
   var existing = {};
@@ -459,6 +530,7 @@ function upsertRubricRatings_(code, clean, now) {
   Object.keys(clean).forEach(function (id) {
     var item = clean[id];
     var rowNo = existing[code + '|' + id];
+    if (rowNo && onlyNew[id]) return;
     var row = new Array(head.length);
     for (var k = 0; k < row.length; k++) row[k] = '';
     row[col.saved_at] = now;

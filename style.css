@@ -283,3 +283,38 @@ fieldset.rating legend { padding: 0; margin-bottom: 8px; font-weight: 700; color
 .submit-box.submit-locked { background: #EEF0EF; color: #4B5550; border-left-color: #9AA39F; }
 .submit-box.submit-locked h2 { color: #4B5550; }
 .submit-box.submit-locked .btn-primary:disabled { background: #9AA39F; border-color: #9AA39F; color: #fff; opacity: 1; cursor: not-allowed; }
+
+/* ---------- Coding rounds ---------- */
+.end-round { font-family: 'Roboto Condensed', Arial, sans-serif; font-weight: 700; font-size: 1.5rem; margin: 0 0 8px; }
+.round-list { display: grid; gap: 14px; }
+.round-card {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 4px; width: 100%; text-align: left;
+  padding: 18px 22px; font: inherit; color: var(--body); background: var(--panel); cursor: pointer;
+  border: 2px solid var(--line); border-left: 8px solid var(--blue); border-radius: 6px;
+}
+.round-card:hover { border-color: var(--blue); background: #E8F0F8; }
+.round-name { font-family: 'Roboto Condensed', Arial, sans-serif; font-weight: 700; font-size: 1.4rem; color: var(--blue); }
+.round-sent { color: var(--green); font-weight: 700; }
+.round-unsaved { color: #A33A00; font-weight: 700; }
+
+/* ---------- Rubric changes (Pilot Coding II only) ---------- */
+.change-hint { background: #FDECEC; color: #9B0000; border-left: 6px solid #C62828; border-radius: 4px; padding: 12px 18px; margin: 0 0 18px; font-weight: 700; }
+.change-hint p { margin: 0; }
+.chg-tag, .comp-badge {
+  display: inline-block; background: #C62828; color: #fff; border-radius: 10px; font-weight: 700;
+  font-family: 'Roboto Condensed', Arial, sans-serif; line-height: 1.4; white-space: nowrap; vertical-align: middle;
+}
+.chg-tag { font-size: .72rem; padding: 0 7px; margin-left: 6px; }
+.comp-badge { font-size: .9rem; padding: 2px 11px; margin-left: 12px; }
+.comp.has-changes { border-left-color: #C62828; }
+p.changed, p.removed, li.changed, li.removed, tr.changed td, tr.removed td, .comp-title.changed { background: #FDECEC; color: #9B0000; }
+p.removed, li.removed, tr.removed td { text-decoration: line-through; }
+.chk.changed { border-color: #C62828; background: #FDECEC; color: #9B0000; }
+.chk.changed:has(input:checked) { border-color: #9B0000; background: #F9D0D0; }
+.chk .chg-tag { margin-left: auto; }
+.rate .face.changed { border-color: #C62828; background: #FDECEC; color: #9B0000; }
+.rate .face.changed .anchor { color: #9B0000; }
+.rate .face .chg-tag { margin: 4px 0 0; }
+.rate input:checked + .face.changed { background: #9B0000; border-color: #9B0000; color: #fff; }
+.rate input:checked + .face.changed .anchor { color: #fff; }
+.rate input:checked + .face.changed .chg-tag { background: #fff; color: #9B0000; }

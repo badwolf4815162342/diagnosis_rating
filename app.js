@@ -15,6 +15,13 @@
     ['5', 'Sehr gut', 'Besonders nützliches, gut begründetes Verständnis der zentralen Schwierigkeiten']
   ];
 
+  // rubric mode: the three coding rounds; `items` = which diagnoses of the coder the round uses
+  var ROUNDS = [
+    { key: 'pilot1', name: 'Pilot Coding I', items: 'pilot' },
+    { key: 'pilot2', name: 'Pilot Coding II', items: 'pilot' },
+    { key: 'final', name: 'Final Coding', items: 'final' }
+  ];
+
   /* ---------- state ---------- */
   var S = {
     mode: 'holistic',   // 'holistic' | 'rubric'
@@ -26,8 +33,12 @@
     lastSavedAt: null, saving: false, resave: false, saveState: 'idle', timer: null,
     submittedAt: null,  // Date once the answers were sent to the team (from the server)
     resubmit: false,    // ratings changed after submission in this session
-    submitting: false, submitError: ''
+    submitting: false, submitError: '',
+    st: null,           // active answer store: S itself (holistic) or S.rounds[round] (rubric)
+    rounds: null,       // rubric mode: round key -> store with its own items, rubric, ratings, save and submit state
+    round: null         // rubric mode: the open round (null = round selection page)
   };
+  S.st = S;
 
   /* ---------- helpers ---------- */
   function $(id) { return document.getElementById(id); }
@@ -64,6 +75,20 @@
   function nVideos() { return S.videos.length; }
   function nPages() { return S.mode === 'rubric' ? S.items.length : S.videos.length; }
   function endStep() { return nPages() + 1; }
+  function roundName(key) {
+    for (var i = 0; i < ROUNDS.length; i++) if (ROUNDS[i].key === key) return ROUNDS[i].name;
+    return '';
+  }
+  function newStore(key) {
+    return {
+      round: key, items: [], rubric: null, ratings: {}, dirty: {},
+      server: {},   // diag_id -> truthy if the Sheet already has a rating row for it
+      prefill: {},  // diag_id -> true: unsaved copy from Pilot Coding I, not yet edited by the coder
+      lastSavedAt: null, saving: false, resave: false, saveState: 'idle',
+      submittedAt: null, resubmit: false, submitting: false, submitError: ''
+    };
+  }
+  function allStores() { return S.rounds ? ROUNDS.map(function (r) { return S.rounds[r.key]; }) : [S]; }
 
   /* ---------- backend (real + mock) ---------- */
   var MOCK_DATA = {
@@ -149,15 +174,46 @@
     };
   });
 
+  // Pilot II rubric: a copy of the placeholder rubric with a few differences, to test the red marks.
+  var MOCK_RUBRIC_PILOT2 = (function () {
+    var rows = MOCK_RUBRIC.map(function (r) { return MR(r.component, r.kind, r.key, r.label, r.text, r.example); });
+    function find(c, kind, key, text) {
+      return rows.filter(function (r) { return r.component === c && r.kind === kind && r.key === (key || '') && (!text || r.text === text); })[0];
+    }
+    find('intro', 'text', '', 'Platzhalter: Einleitungstext der Rubrik (Absatz 2).').text = 'Platzhalter: GE\u00c4NDERTER Einleitungstext (Absatz 2).';
+    find('C1', 'dimension', 'cause').label = 'Cause (neu gefasst)';
+    find('C2', 'level', '1').label = 'Stufe eins (neu)';
+    rows.splice(rows.indexOf(find('C3', 'rule')) + 1, 0, MR('C3', 'rule', '', '', 'Platzhalter: NEUE Regel.'));
+    rows.splice(rows.indexOf(find('C4', 'rule', '', 'Platzhalter-Regel 2.')), 1);
+    return rows;
+  })();
+  var MOCK_PILOT_ITEMS = [['P1', 'Case 13'], ['P2', 'Case 25'], ['P3', 'Case 01']].map(function (p, i) {
+    return {
+      diag_id: p[0], order: i + 1, case_id: p[1],
+      text: 'Dies ist ein Platzhaltertext (Pilot-Testdiagnose ' + (i + 1) + ').\nKeine echten Daten \u2013 nur zum Testen der Oberfl\u00e4che.',
+      video_url: p[1] === 'Case 01' ? 'https://example.org/platzhalter-video' : ''
+    };
+  });
+  // mock storage keys; the final round keeps the key names used before there were rounds
+  function mockKey(prefix, code, round) { return prefix + code + (round && round !== 'final' ? '_' + round : ''); }
+  function parseJson(t) { try { return JSON.parse(t || 'null'); } catch (e) { return null; } }
+
   function delay(ms, v) { return new Promise(function (r) { setTimeout(function () { r(v); }, ms); }); }
 
   var api = {
     load: function (code) {
       if (MOCK) {
         if (isMockRubric(code)) {
-          var rs = {};
-          try { rs = JSON.parse(lsGet('hj_mock_rubric_server_' + code) || '{}'); } catch (e) { rs = {}; }
-          return delay(150, { ok: true, mode: 'rubric', label: MOCK_RUBRIC_LABEL, coder: 'A', rubric: MOCK_RUBRIC, items: MOCK_RUBRIC_ITEMS, ratings: rs, submitted_at: lsGet('hj_mock_submitted_' + code) || '' });
+          var rs = {}, sub = {};
+          ROUNDS.forEach(function (r) {
+            rs[r.key] = parseJson(lsGet(mockKey('hj_mock_rubric_server_', code, r.key))) || {};
+            sub[r.key] = lsGet(mockKey('hj_mock_submitted_', code, r.key)) || '';
+          });
+          return delay(150, {
+            ok: true, mode: 'rubric', label: MOCK_RUBRIC_LABEL, coder: 'A',
+            rubrics: { pilot1: MOCK_RUBRIC, pilot2: MOCK_RUBRIC_PILOT2, final: MOCK_RUBRIC },
+            items: { pilot: MOCK_PILOT_ITEMS, final: MOCK_RUBRIC_ITEMS }, ratings: rs, submitted_at: sub
+          });
         }
         if (code !== MOCK_DATA.code) return delay(150, { ok: false, error: 'invalid_code' });
         var stored = {};
@@ -166,30 +222,37 @@
       }
       return fetch(API_URL + '?action=load&code=' + encodeURIComponent(code)).then(function (r) { return r.json(); });
     },
-    save: function (code, ratings, keepalive) {
+    // extra (rubric mode only): { round: key, prefill: [diag_ids that must not overwrite an existing row] }
+    save: function (code, ratings, keepalive, extra) {
       if (MOCK) {
-        var mkey = (isMockRubric(code) ? 'hj_mock_rubric_server_' : 'hj_mock_server_') + code;
-        var stored = {};
-        try { stored = JSON.parse(lsGet(mkey) || '{}'); } catch (e) { stored = {}; }
-        Object.keys(ratings).forEach(function (k) { stored[k] = ratings[k]; });
+        var mkey = isMockRubric(code) ? mockKey('hj_mock_rubric_server_', code, extra && extra.round) : 'hj_mock_server_' + code;
+        var stored = parseJson(lsGet(mkey)) || {};
+        Object.keys(ratings).forEach(function (k) {
+          if (stored[k] && extra && extra.prefill.indexOf(k) >= 0) return;
+          stored[k] = ratings[k];
+        });
         lsSet(mkey, JSON.stringify(stored));
         return delay(200, { ok: true, saved_at: new Date().toISOString() });
+      }
+      var body = { action: 'save', code: code, ratings: ratings };
+      if (extra) {
+        body.round = extra.round;
+        if (extra.prefill.length) body.prefill = extra.prefill;
       }
       return fetch(API_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify({ action: 'save', code: code, ratings: ratings }),
+        body: JSON.stringify(body),
         keepalive: !!keepalive
       }).then(function (r) { return r.json(); });
     },
-    submit: function (code) {
+    submit: function (code, round) {
       if (MOCK) {
         var rub = isMockRubric(code);
-        var stored = {};
-        try { stored = JSON.parse(lsGet((rub ? 'hj_mock_rubric_server_' : 'hj_mock_server_') + code) || '{}'); } catch (e) { stored = {}; }
+        var stored = parseJson(lsGet(rub ? mockKey('hj_mock_rubric_server_', code, round) : 'hj_mock_server_' + code)) || {};
         var missing = 0;
         if (rub) {
-          MOCK_RUBRIC_ITEMS.forEach(function (it) {
+          (round === 'final' ? MOCK_RUBRIC_ITEMS : MOCK_PILOT_ITEMS).forEach(function (it) {
             var r = stored[it.diag_id] || {};
             if (!RUBRIC_FIELDS_REQUIRED.every(function (f) { return r[f] !== '' && r[f] !== null && r[f] !== undefined; })) missing++;
           });
@@ -198,30 +261,47 @@
         }
         if (missing) return delay(200, { ok: false, error: 'incomplete', missing: missing });
         var ts = new Date().toISOString();
-        lsSet('hj_mock_submitted_' + code, ts);
+        lsSet(mockKey('hj_mock_submitted_', code, round), ts);
         return delay(200, { ok: true, submitted_at: ts });
       }
       return fetch(API_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify({ action: 'submit', code: code })
+        body: JSON.stringify({ action: 'submit', code: code, round: round || undefined })
       }).then(function (r) { return r.json(); });
     }
   };
   var RUBRIC_FIELDS_REQUIRED = ['error', 'cause', 'process', 'motivation', 'technical', 'specificity', 'reasoning', 'plausibility'];
 
   /* ---------- local mirror ---------- */
-  function mirrorKey(code) { return (S.mode === 'rubric' ? 'hj_rstate_' : 'hj_state_') + code; }
-  function persist() {
-    if (!S.code) return;
-    lsSet(mirrorKey(S.code), JSON.stringify({
-      ratings: S.ratings, dirty: Object.keys(S.dirty), lastSavedAt: S.lastSavedAt ? S.lastSavedAt.getTime() : null
-    }));
+  function mirrorKey(st) { return S.mode === 'rubric' ? 'hj_rstate_' + S.code + '_' + st.round : 'hj_state_' + S.code; }
+  function persist(st) {
+    st = st || S.st;
+    if (!S.code || !st) return;
+    var o = { ratings: st.ratings, dirty: Object.keys(st.dirty), lastSavedAt: st.lastSavedAt ? st.lastSavedAt.getTime() : null };
+    if (st.prefill) o.prefill = Object.keys(st.prefill);
+    lsSet(mirrorKey(st), JSON.stringify(o));
   }
-  function readMirror(code) {
-    try { return JSON.parse(lsGet(mirrorKey(code)) || 'null'); } catch (e) { return null; }
+  function readMirror(st) { return parseJson(lsGet(mirrorKey(st))); }
+  // server wins, unless the local mirror has unsaved changes for that diagnosis
+  function mergeMirror(st, m, norm, server) {
+    if (m && m.dirty && m.ratings) {
+      var pre = m.prefill || [];
+      m.dirty.forEach(function (id) {
+        var isPrefill = pre.indexOf(id) >= 0;
+        if (isPrefill && server[id]) return; // an untouched prefill never replaces a stored rating
+        if (st.ratings[id] && m.ratings[id]) {
+          st.ratings[id] = norm(m.ratings[id]);
+          st.dirty[id] = true;
+          if (isPrefill) st.prefill[id] = true;
+        }
+      });
+    }
+    st.lastSavedAt = (m && m.lastSavedAt) ? new Date(m.lastSavedAt) : null;
+    st.saveState = st.lastSavedAt ? 'saved' : 'idle';
   }
-  function isDirty() { return Object.keys(S.dirty).length > 0; }
+  function isDirty(st) { st = st || S.st; return !!st && Object.keys(st.dirty).length > 0; }
+  function anyDirty() { return allStores().some(function (st) { return isDirty(st); }); }
 
   /* ---------- login ---------- */
   function showLogin(code, msg) {
@@ -256,23 +336,28 @@
   }
 
   function startSession(code, res) {
-    S.mode = res.mode === 'rubric' ? 'rubric' : 'holistic';
+    var rubricMode = res.mode === 'rubric';
+    // a backend without the round fields would write pilot ratings into the final tab -> refuse
+    if (rubricMode && !(res.rubrics && res.items && res.ratings)) {
+      showLogin(code, 'Der Server ist noch nicht auf dem neuesten Stand. Bitte informieren Sie das Team.');
+      return;
+    }
+    S.mode = rubricMode ? 'rubric' : 'holistic';
     S.code = code;
     S.label = res.label || '';
-    var server = res.ratings || {};
     S.ratings = {};
     S.dirty = {};
-    S.submittedAt = parseDate(res.submitted_at);
-    S.resubmit = false; S.submitting = false; S.submitError = '';
-    var norm;
-    if (S.mode === 'rubric') {
+    S.st = S; S.rounds = null; S.round = null; S.rubric = null; S.items = [];
+    S.submittedAt = null; S.resubmit = false; S.submitting = false; S.submitError = '';
+    if (rubricMode) {
       S.videos = []; S.diagnoses = []; S.byVideo = {};
-      S.rubric = parseRubric(res.rubric || []);
-      S.items = (res.items || []).slice().sort(function (a, b) { return a.order - b.order; });
-      S.items.forEach(function (d) { S.ratings[d.diag_id] = normRubric(server[d.diag_id]); });
-      norm = normRubric;
+      var rounds = {};
+      ROUNDS.forEach(function (r) { rounds[r.key] = rubricStore(r, res); });
+      S.rounds = rounds;
+      lsDel('hj_rstate_' + code); // mirror from before there were rounds (taken over into Final Coding)
     } else {
-      S.rubric = null; S.items = [];
+      var server = res.ratings || {};
+      S.submittedAt = parseDate(res.submitted_at);
       S.videos = (res.videos || []).slice().sort(function (a, b) { return a.page - b.page; });
       S.diagnoses = (res.diagnoses || []).slice().sort(function (a, b) { return a.position - b.position; });
       S.byVideo = {};
@@ -282,29 +367,101 @@
         var r = server[d.diag_id];
         S.ratings[d.diag_id] = { rating: r && r.rating ? Number(r.rating) : '', reasoning: r && r.reasoning ? String(r.reasoning) : '' };
       });
-      norm = function (r) { return { rating: r.rating || '', reasoning: r.reasoning || '' }; };
+      mergeMirror(S, readMirror(S), function (r) { return { rating: r.rating || '', reasoning: r.reasoning || '' }; }, server);
     }
-    // merge: server wins, unless the local mirror has unsaved changes for that diagnosis
-    var m = readMirror(code);
-    if (m && m.dirty && m.ratings) {
-      m.dirty.forEach(function (id) {
-        if (S.ratings[id] && m.ratings[id]) {
-          S.ratings[id] = norm(m.ratings[id]);
-          S.dirty[id] = true;
-        }
-      });
-    }
-    S.lastSavedAt = (m && m.lastSavedAt) ? new Date(m.lastSavedAt) : null;
-    S.saveState = S.lastSavedAt ? 'saved' : 'idle';
-    persist();
+    allStores().forEach(function (st) { persist(st); });
     lsSet(LS_LAST, code);
 
     $('user-label').textContent = S.label ? S.label : '';
-    show('screen-app');
-    S.step = 0;
-    render();
     startTimer();
+    if (rubricMode) {
+      showRounds();
+    } else {
+      show('screen-app');
+      S.step = 0;
+      render();
+    }
+    allStores().forEach(function (st) { if (isDirty(st)) save({}, st); });
+  }
+
+  function rubricStore(r, res) {
+    var st = newStore(r.key);
+    var server = res.ratings[r.key] || {};
+    st.items = (res.items[r.items] || []).slice().sort(function (a, b) { return a.order - b.order; });
+    // red marks exist only in Pilot Coding II (compared with the Pilot Coding I rubric)
+    st.rubric = parseRubric(res.rubrics[r.key] || [], r.key === 'pilot2' ? (res.rubrics.pilot1 || []) : null);
+    st.items.forEach(function (d) { st.ratings[d.diag_id] = normRubric(server[d.diag_id]); });
+    Object.keys(server).forEach(function (id) { st.server[id] = true; });
+    st.submittedAt = parseDate(res.submitted_at && res.submitted_at[r.key]);
+    var m = readMirror(st) || (r.key === 'final' ? parseJson(lsGet('hj_rstate_' + S.code)) : null);
+    mergeMirror(st, m, normRubric, server);
+    return st;
+  }
+
+  /* ---------- round selection (rubric mode) ---------- */
+  function showRounds() {
+    S.round = null; S.st = null; S.items = []; S.rubric = null; S.step = 0;
+    show('screen-app');
+    renderRounds();
+    window.scrollTo(0, 0);
+    $('page').focus({ preventScroll: true });
+  }
+
+  function renderRounds() {
+    $('stepper-wrap').hidden = true;
+    $('footbar').hidden = true;
+    $('round-link').hidden = true;
+    $('band-title').textContent = 'Runde w\u00e4hlen';
+    var page = $('page');
+    clear(page);
+    page.appendChild(el('h2', { text: 'Welche Runde m\u00f6chten Sie bearbeiten?' }));
+    var list = el('div', { class: 'round-list' });
+    ROUNDS.forEach(function (r) {
+      var st = S.rounds[r.key];
+      var n = st.items.length;
+      var done = st.items.filter(function (d) { return itemState(d.diag_id, st) === 'done'; }).length;
+      var when = dateTime(st.submittedAt);
+      list.appendChild(el('button', { type: 'button', class: 'round-card', id: 'round-' + r.key, onclick: function () { openRound(r.key); } }, [
+        el('span', { class: 'round-name', text: r.name }),
+        el('span', { class: 'round-progress', text: n ? done + ' von ' + n + ' vollst\u00e4ndig bewertet' : 'Noch keine Diagnosen hinterlegt' }),
+        when ? el('span', { class: 'round-sent', text: 'Gesendet am ' + when }) : null,
+        st.saveState === 'error' ? el('span', { class: 'round-unsaved', text: 'Nicht gespeichert \u2013 wird erneut versucht.' }) : null
+      ]));
+    });
+    page.appendChild(list);
+  }
+
+  function openRound(key) {
+    S.round = key;
+    S.st = S.rounds[key];
+    S.items = S.st.items;
+    S.rubric = S.st.rubric;
+    if (key === 'pilot2') prefillPilot2();
+    S.step = 0;
+    show('screen-app');
+    render();
     if (isDirty()) save({});
+  }
+
+  function switchRound() {
+    if (isDirty()) save({});
+    showRounds();
+  }
+
+  // Pilot Coding II starts as a copy of Pilot Coding I; existing Pilot II ratings are never touched.
+  function prefillPilot2() {
+    var p1 = S.rounds.pilot1, p2 = S.rounds.pilot2;
+    p2.items.forEach(function (d) {
+      var id = d.diag_id;
+      if (p2.server[id] || p2.dirty[id] || hasRating(p2.ratings[id])) return;
+      var src = p1.ratings[id];
+      if (!src || !hasRating(src)) return;
+      p2.ratings[id] = normRubric(src);
+      p2.dirty[id] = true;
+      p2.prefill[id] = true;
+      if (p2.saveState !== 'error') p2.saveState = 'dirty';
+    });
+    persist(p2);
   }
 
   /* ---------- rendering ---------- */
@@ -322,17 +479,21 @@
   }
 
   function render(scrollToDiag) {
+    $('stepper-wrap').hidden = false;
+    $('footbar').hidden = false;
+    $('round-link').hidden = S.mode !== 'rubric';
     renderStepper();
     if (S.step === endStep()) { renderEnd(); return; }
     show('screen-app');
     var page = $('page');
     clear(page);
+    var prefix = S.mode === 'rubric' ? roundName(S.round) + ' \u00b7 ' : '';
     if (S.step === 0) {
-      $('band-title').textContent = 'Willkommen';
+      $('band-title').textContent = prefix + 'Willkommen';
       if (S.mode === 'rubric') renderRubricWelcome(page); else renderWelcome(page);
     } else if (S.mode === 'rubric') {
       var it = S.items[S.step - 1];
-      $('band-title').textContent = 'Diagnose ' + S.step + ' von ' + nPages() + (it.case_id ? ' \u00b7 ' + it.case_id : '');
+      $('band-title').textContent = prefix + 'Diagnose ' + S.step + ' von ' + nPages() + (it.case_id ? ' \u00b7 ' + it.case_id : '');
       renderRubricItem(page, it, S.step);
     } else {
       var v = S.videos[S.step - 1];
@@ -471,6 +632,8 @@
   function renderEnd() {
     show('screen-end');
     $('end-back').textContent = S.mode === 'rubric' ? 'Zur\u00fcck zu den Diagnosen' : 'Zur\u00fcck zu den Videos';
+    $('end-round').hidden = $('end-rounds').hidden = S.mode !== 'rubric';
+    $('end-round').textContent = S.mode === 'rubric' ? roundName(S.round) : '';
     var open = [];
     if (S.mode === 'rubric') {
       S.items.forEach(function (d, i) {
@@ -504,7 +667,13 @@
     } else {
       box.hidden = true;
     }
+    var empty = S.mode === 'rubric' && total === 0;
+    if (empty) {
+      $('end-title').textContent = 'Noch keine Diagnosen';
+      $('end-text').textContent = 'F\u00fcr diese Runde sind noch keine Diagnosen hinterlegt.';
+    }
     renderSubmit(open.length === 0);
+    $('submit-area').hidden = empty;
     updateStatus();
     window.scrollTo(0, 0);
     $('screen-end').focus({ preventScroll: true });
@@ -522,46 +691,49 @@
       box.appendChild(el('button', { type: 'button', class: 'btn btn-primary', disabled: true, text: 'Antworten an das Team senden' }));
       return;
     }
-    var sent = !!S.submittedAt;
-    var when = dateTime(S.submittedAt);
+    var st = S.st;
+    var sent = !!st.submittedAt;
+    var when = dateTime(st.submittedAt);
     if (sent) {
       box.appendChild(el('h2', { text: 'Gesendet' }));
       box.appendChild(el('p', { role: 'status', text: 'Vielen Dank! Ihre Antworten wurden ' + (when ? 'am ' + when + ' ' : '') + 'an das Team gesendet.' }));
-      if (S.resubmit) {
+      if (st.resubmit) {
         box.appendChild(el('p', null, [
           'Sie haben seitdem Angaben ge\u00e4ndert. ',
-          el('button', { type: 'button', class: 'submit-resend', text: 'Erneut senden', disabled: S.submitting, onclick: doSubmit })
+          el('button', { type: 'button', class: 'submit-resend', text: 'Erneut senden', disabled: st.submitting, onclick: doSubmit })
         ]));
       }
     } else {
       box.appendChild(el('h2', { text: 'Alles bewertet' }));
       box.appendChild(el('p', { text: S.mode === 'rubric' ? 'Alle Diagnosen sind vollst\u00e4ndig bewertet. Wenn Sie fertig sind, senden Sie Ihre Antworten bitte an das Team.' : 'Alle Diagnosen sind bewertet. Wenn Sie fertig sind, senden Sie Ihre Antworten bitte an das Team.' }));
       box.appendChild(el('button', {
-        type: 'button', id: 'submit-btn', class: 'btn btn-primary', disabled: S.submitting,
-        text: S.submitting ? 'Wird gesendet \u2026' : 'Antworten an das Team senden', onclick: doSubmit
+        type: 'button', id: 'submit-btn', class: 'btn btn-primary', disabled: st.submitting,
+        text: st.submitting ? 'Wird gesendet \u2026' : 'Antworten an das Team senden', onclick: doSubmit
       }));
     }
-    if (S.submitError) box.appendChild(el('p', { class: 'submit-error', role: 'alert', text: S.submitError }));
+    if (st.submitError) box.appendChild(el('p', { class: 'submit-error', role: 'alert', text: st.submitError }));
   }
 
-  function waitSaved(n) {
-    if (!S.saving || n > 100) return Promise.resolve();
-    return delay(200).then(function () { return waitSaved(n + 1); });
+  function waitSaved(st, n) {
+    if (!st.saving || n > 100) return Promise.resolve();
+    return delay(200).then(function () { return waitSaved(st, n + 1); });
   }
 
   function doSubmit() {
-    if (S.submitting || !S.code) return;
+    var st = S.st;
+    if (!st || st.submitting || !S.code) return;
     var code = S.code;
-    S.submitting = true; S.submitError = '';
+    function stale() { return S.code !== code || allStores().indexOf(st) < 0; }
+    st.submitting = true; st.submitError = '';
     renderSubmit(true);
-    waitSaved(0).then(function () { return save({}); }).then(function () { return waitSaved(0); }).then(function () {
-      if (isDirty()) { var e = new Error('unsaved'); e.userMsg = 'Ihre \u00c4nderungen konnten nicht gespeichert werden. Bitte pr\u00fcfen Sie Ihre Internetverbindung und versuchen Sie es erneut.'; throw e; }
-      return api.submit(code);
+    waitSaved(st, 0).then(function () { return save({}, st); }).then(function () { return waitSaved(st, 0); }).then(function () {
+      if (isDirty(st)) { var e = new Error('unsaved'); e.userMsg = 'Ihre \u00c4nderungen konnten nicht gespeichert werden. Bitte pr\u00fcfen Sie Ihre Internetverbindung und versuchen Sie es erneut.'; throw e; }
+      return api.submit(code, st.round);
     }).then(function (res) {
-      if (S.code !== code) return;
+      if (stale()) return;
       if (res && res.ok) {
-        S.submittedAt = parseDate(res.submitted_at) || new Date();
-        S.resubmit = false;
+        st.submittedAt = parseDate(res.submitted_at) || new Date();
+        st.resubmit = false;
         return;
       }
       var err = res && res.error;
@@ -571,12 +743,13 @@
       else e.userMsg = 'Das Senden ist fehlgeschlagen. Bitte versuchen Sie es sp\u00e4ter erneut.';
       throw e;
     }).catch(function (e) {
-      if (S.code !== code) return;
-      S.submitError = (e && e.userMsg) || 'Verbindung fehlgeschlagen. Bitte pr\u00fcfen Sie Ihre Internetverbindung und versuchen Sie es erneut.';
+      if (stale()) return;
+      st.submitError = (e && e.userMsg) || 'Verbindung fehlgeschlagen. Bitte pr\u00fcfen Sie Ihre Internetverbindung und versuchen Sie es erneut.';
     }).then(function () {
-      if (S.code !== code) return;
-      S.submitting = false;
-      if (S.step === endStep()) renderEnd();
+      if (stale()) return;
+      st.submitting = false;
+      if (S.st === st) { if (S.step === endStep()) renderEnd(); }
+      else if (S.rounds && !S.round) renderRounds();
     });
   }
 
@@ -613,32 +786,75 @@
     return o;
   }
 
-  function parseRubric(rows) {
+  function hasRating(r) { return RUBRIC_FIELDS.some(function (f) { return r[f] !== '' && r[f] !== null && r[f] !== undefined; }); }
+
+  // rows with an id made of component + kind + key + running number among rows with the same three
+  function indexRubric(rows) {
+    var seen = {};
+    return (rows || []).map(function (r) {
+      var row = {
+        component: tx(r.component).trim(), kind: tx(r.kind).trim(), key: tx(r.key).trim(),
+        label: tx(r.label), text: tx(r.text), example: tx(r.example), mark: ''
+      };
+      if (row.kind === 'text' && row.component !== 'intro') row.kind = 'desc';
+      var base = [row.component, row.kind, row.key].join('\u0001');
+      seen[base] = (seen[base] || 0) + 1;
+      return { id: base + '\u0001' + seen[base], row: row };
+    });
+  }
+  // With `prev`: marks rows that differ from / are new compared with `prev` ('changed') and appends
+  // the rows that only exist in `prev` ('removed'). Without it, no row is marked.
+  function markRubric(rows, prev) {
+    var cur = indexRubric(rows);
+    var out = cur.map(function (x) { return x.row; });
+    if (!prev) return out;
+    function clean(v) { return v.replace(/\r\n?/g, '\n').trim(); }
+    var old = indexRubric(prev), byId = {}, used = {};
+    old.forEach(function (x) { byId[x.id] = x.row; });
+    cur.forEach(function (x) {
+      var o = byId[x.id];
+      used[x.id] = true;
+      if (!o || ['label', 'text', 'example'].some(function (f) { return clean(o[f]) !== clean(x.row[f]); })) x.row.mark = 'changed';
+    });
+    old.forEach(function (x) {
+      if (used[x.id]) return;
+      x.row.mark = 'removed';
+      out.push(x.row);
+    });
+    return out;
+  }
+
+  function parseRubric(rows, prev) {
     var R = { intro: [], comps: {} };
-    rows.forEach(function (r) {
-      var c = tx(r.component).trim(), k = tx(r.kind).trim();
-      if (c === 'intro') { if (k === 'text' && tx(r.text)) R.intro.push(tx(r.text)); return; }
+    markRubric(rows, prev).forEach(function (row) {
+      var c = row.component, k = row.kind;
+      if (c === 'intro') { if (k === 'text' && row.text) R.intro.push(row); return; }
       if (!c) return;
-      var C = R.comps[c] || (R.comps[c] = { title: null, source: '', desc: [], dimension: [], level: [], rule: [], definition: [], tree: [], edge: [], step: [] });
-      var row = { key: tx(r.key).trim(), label: tx(r.label), text: tx(r.text), example: tx(r.example) };
-      if (k === 'title') C.title = row;
-      else if (k === 'source') C.source = row.text || row.label;
-      else if (k === 'text' || k === 'desc') C.desc.push(row.text);
+      var C = R.comps[c] || (R.comps[c] = { title: null, source: null, oldSource: null, desc: [], dimension: [], level: [], rule: [], definition: [], tree: [], edge: [], step: [], changed: false });
+      if (k === 'title') { if (row.mark !== 'removed') C.title = row; }
+      else if (k === 'source') { if (row.mark === 'removed') C.oldSource = row; else C.source = row; }
       else if (C[k] && Array.isArray(C[k])) C[k].push(row);
+      else return;
+      if (row.mark && k !== 'tree') C.changed = true; // tree rows are not displayed
     });
     return R;
   }
   function comp(c) { return (S.rubric && S.rubric.comps[c]) || null; }
-  function levelLabel(c, key) {
+  function levelRow(c, key) {
     var C = comp(c);
-    if (!C) return '';
-    for (var i = 0; i < C.level.length; i++) if (C.level[i].key === String(key)) return C.level[i].label;
-    return '';
+    if (!C) return null;
+    for (var i = 0; i < C.level.length; i++) if (C.level[i].key === String(key) && C.level[i].mark !== 'removed') return C.level[i];
+    return null;
   }
+  // red "geändert" / "entfernt" tag next to a marked rubric row
+  function changeTag(mark) {
+    return mark ? el('span', { class: 'chg-tag', text: mark === 'removed' ? 'entfernt' : 'ge\u00e4ndert' }) : null;
+  }
+  function marked(base, mark) { return mark ? base + ' ' + mark : base; }
 
   /* completeness: C1 touched + C2 + C3 + C4 + C5 plausibility */
-  function itemState(id) {
-    var r = S.ratings[id];
+  function itemState(id, st) {
+    var r = (st || S.st).ratings[id];
     var n = [r.error !== '', r.technical !== '', r.specificity !== '', r.reasoning !== '', r.plausibility !== ''].filter(Boolean).length;
     if (n === 5) return 'done';
     return (n > 0 || r.note || r.central_finding) ? 'partial' : '';
@@ -667,7 +883,13 @@
 
   function renderRubricWelcome(page) {
     var n = S.items.length;
-    page.appendChild(el('h2', { text: 'Willkommen zur Rubrik-Bewertung' }));
+    page.appendChild(el('h2', { text: 'Willkommen zur Rubrik-Bewertung \u2013 ' + roundName(S.round) }));
+    if (S.round === 'pilot2') {
+      page.appendChild(el('div', { class: 'change-hint', role: 'note' }, [
+        el('p', { text: 'Rot markiert = in der Rubrik seit Pilot Coding I ge\u00e4ndert. Ihre Werte aus Pilot Coding I sind vorausgef\u00fcllt \u2013 bitte pr\u00fcfen und dort anpassen, wo die \u00c4nderung Ihre Bewertung betrifft.' })
+      ]));
+    }
+    if (!n) page.appendChild(el('p', { class: 'lead', text: 'F\u00fcr diese Runde sind noch keine Diagnosen hinterlegt.' }));
     page.appendChild(el('p', { class: 'lead', text: 'Sie bewerten nacheinander ' + n + ' Diagnosen in der vorgegebenen Reihenfolge anhand der Rubrik. Jede Diagnose wird auf f\u00fcnf Komponenten bewertet.' }));
     page.appendChild(el('h3', { text: 'Hinweise' }));
     var ul = el('ul', { class: 'hints' });
@@ -682,7 +904,7 @@
     page.appendChild(definitionBox());
     if (S.rubric && S.rubric.intro.length) {
       page.appendChild(el('h3', { text: 'Rubrik \u2013 \u00dcberblick' }));
-      S.rubric.intro.forEach(function (t) { page.appendChild(el('p', { class: 'rubric-intro', text: t })); });
+      S.rubric.intro.forEach(function (r) { page.appendChild(el('p', { class: marked('rubric-intro', r.mark) }, [r.text, changeTag(r.mark)])); });
     }
   }
 
@@ -693,7 +915,7 @@
     var url = safeUrl(it.video_url);
     var btn = url
       ? el('a', { class: 'btn btn-secondary', href: url, target: '_blank', rel: 'noopener', text: 'Video (' + it.case_id + ') in neuem Tab \u00f6ffnen' })
-      : el('p', { class: 'video-note', text: 'F\u00fcr ' + (it.case_id || 'diesen Fall') + ' ist kein Video hinterlegt.' });
+      : el('p', { class: 'video-note', text: 'Kein Video-Link hinterlegt' });
     page.appendChild(el('section', { class: 'card', id: 'card-' + id, 'aria-labelledby': 'h-' + id }, [
       el('h3', { id: 'h-' + id, text: 'Diagnose ' + n + ' von ' + S.items.length + (it.case_id ? ' \u00b7 ' + it.case_id : '') }),
       el('p', { class: 'diag-text', text: it.text }),
@@ -705,8 +927,9 @@
     page.appendChild(compSection('C4', 'Komponente 4', levelRadios(id, 'reasoning', 'C4', ['3', '2', '1', '0'], 'Bewertung Komponente 4')));
     page.appendChild(compSection('C5', 'Komponente 5', c5Input(id)));
     var ta = el('textarea', { id: 'note-' + id, rows: '3', maxlength: '5000' });
-    ta.value = S.ratings[id].note;
-    ta.addEventListener('input', function () { S.ratings[id].note = ta.value; markDirty(id); });
+    var rec = S.st.ratings[id];
+    ta.value = rec.note;
+    ta.addEventListener('input', function () { rec.note = ta.value; markDirty(id); });
     page.appendChild(el('section', { class: 'comp' }, [
       el('label', { class: 'reason-label', for: 'note-' + id, text: 'Notiz / schwierige Entscheidung' }),
       ta
@@ -715,10 +938,16 @@
 
   function compSection(c, fallback, input) {
     var C = comp(c);
-    var title = C && C.title ? C.title.label : fallback;
-    var scale = C && C.title ? C.title.text : '';
-    return el('section', { class: 'comp', 'aria-label': title }, [
-      el('h4', { class: 'comp-title' }, [title, scale ? el('span', { class: 'comp-scale', text: scale }) : null]),
+    var t = C && C.title;
+    var title = t ? t.label : fallback;
+    var scale = t ? t.text : '';
+    var changed = !!(C && C.changed);
+    return el('section', { class: changed ? 'comp has-changes' : 'comp', 'aria-label': title }, [
+      el('h4', { class: marked('comp-title', t && t.mark) }, [
+        title, changeTag(t && t.mark),
+        scale ? el('span', { class: 'comp-scale', text: scale }) : null,
+        changed ? el('span', { class: 'comp-badge', text: 'Rubrik ge\u00e4ndert' }) : null
+      ]),
       rubricPanel(c),
       el('div', { class: 'comp-input' }, [input])
     ]);
@@ -728,9 +957,14 @@
     return el('span', { class: 'tb b-' + key, text: text });
   }
 
-  function rtable(heads, rows) {
+  // data = rubric rows (for the change marks), cells(row) = the cell contents
+  function rtable(heads, data, cells) {
     var body = el('tbody');
-    rows.forEach(function (r) { body.appendChild(el('tr', null, r.map(function (c) { return el('td', null, [c]); }))); });
+    data.forEach(function (d) {
+      body.appendChild(el('tr', { class: d.mark || false }, cells(d).map(function (c, i) {
+        return el('td', null, [c, i === 0 ? changeTag(d.mark) : null]);
+      })));
+    });
     return el('div', { class: 'rtable-wrap' }, [
       el('table', { class: 'rtable' }, [
         el('thead', null, [el('tr', null, heads.map(function (h) { return el('th', { text: h }); }))]),
@@ -745,39 +979,41 @@
     var C = comp(c);
     if (!C) return null;
     var body = el('div', { class: 'rubric-body' });
-    if (C.source) body.appendChild(el('p', { class: 'rsource' }, [strong('Quelle: '), C.source]));
-    C.desc.forEach(function (t) { body.appendChild(el('p', { class: 'pl', text: t })); });
+    [C.source, C.oldSource].forEach(function (r) {
+      if (r && (r.text || r.label)) body.appendChild(el('p', { class: marked('rsource', r.mark) }, [strong('Quelle: '), r.text || r.label, changeTag(r.mark)]));
+    });
+    C.desc.forEach(function (r) { body.appendChild(el('p', { class: marked('pl', r.mark) }, [r.text, changeTag(r.mark)])); });
     if (C.step.length) {
       body.appendChild(el('h5', { text: 'Schritte' }));
       var ol = el('ol');
-      C.step.forEach(function (s) { ol.appendChild(el('li', null, [strong(s.label), s.text ? ': ' : null, s.text ? span(s.text) : null])); });
+      C.step.forEach(function (s) { ol.appendChild(el('li', { class: s.mark || false }, [strong(s.label), s.text ? ': ' : null, s.text ? span(s.text) : null, changeTag(s.mark)])); });
       body.appendChild(ol);
     }
     if (C.dimension.length) {
       body.appendChild(el('h5', { text: 'Dimensionen' }));
-      body.appendChild(rtable(['Dimension', 'Definition', 'Beispiel'], C.dimension.map(function (d) { return [strong(d.label), span(d.text), span(d.example)]; })));
+      body.appendChild(rtable(['Dimension', 'Definition', 'Beispiel'], C.dimension, function (d) { return [strong(d.label), span(d.text), span(d.example)]; }));
     }
     if (C.level.length) {
       body.appendChild(el('h5', { text: 'Stufen' }));
-      body.appendChild(rtable(['Stufe', 'Definition', 'Beispiel'], C.level.map(function (l) {
+      body.appendChild(rtable(['Stufe', 'Definition', 'Beispiel'], C.level, function (l) {
         return [strong(l.key + (l.label ? ' \u00b7 ' + l.label : '')), span(l.text), span(l.example)];
-      })));
+      }));
     }
     if (C.definition.length) {
       body.appendChild(el('h5', { text: 'Elemente' }));
-      body.appendChild(rtable(['Element', 'Definition', 'Beispiel'], C.definition.map(function (d) {
+      body.appendChild(rtable(['Element', 'Definition', 'Beispiel'], C.definition, function (d) {
         return [badge(d.key, d.label || d.key), span(d.text), span(d.example)];
-      })));
+      }));
     }
     if (C.edge.length) {
       body.appendChild(el('h5', { text: 'Grenzf\u00e4lle' }));
       // edge rows: key = level (or "not coded"), label = rule, text = example
-      body.appendChild(rtable(['Stufe', 'Regel', 'Beispiel'], C.edge.map(function (e) { return [strong(e.key), span(e.label), span(e.text)]; })));
+      body.appendChild(rtable(['Stufe', 'Regel', 'Beispiel'], C.edge, function (e) { return [strong(e.key), span(e.label), span(e.text)]; }));
     }
     if (C.rule.length) {
       body.appendChild(el('h5', { text: 'Regeln' }));
       var rl = el('ol', { class: 'rules' });
-      C.rule.forEach(function (r) { rl.appendChild(el('li', { class: 'pl', text: r.text })); });
+      C.rule.forEach(function (r) { rl.appendChild(el('li', { class: marked('pl', r.mark) }, [r.text, changeTag(r.mark)])); });
       body.appendChild(rl);
     }
     return el('details', { class: 'rubric-details' }, [el('summary', { text: 'Rubrik anzeigen' }), body]);
@@ -792,7 +1028,7 @@
       input.addEventListener('change', function () { if (resetBtn) resetBtn.hidden = false; onChange(o.v); });
       row.appendChild(el('label', { class: 'rate', for: name + '-' + o.v }, [
         input,
-        el('span', { class: 'face' }, [el('span', { class: 'num', text: o.num }), o.sub ? el('span', { class: 'anchor', text: o.sub }) : null])
+        el('span', { class: marked('face', o.mark) }, [el('span', { class: 'num', text: o.num }), o.sub ? el('span', { class: 'anchor', text: o.sub }) : null, changeTag(o.mark)])
       ]));
     });
     var wrap = el('div', null, [row]);
@@ -812,9 +1048,14 @@
     };
   }
 
+  function levelOpt(c, key, num) {
+    var row = levelRow(c, key);
+    return { v: key, num: num, sub: row ? row.label : '', mark: row ? row.mark : '' };
+  }
+
   function levelRadios(id, field, c, keys, legend) {
-    var st = S.ratings[id];
-    var opts = keys.map(function (k) { return { v: k, num: k, sub: levelLabel(c, k) }; });
+    var st = S.st.ratings[id];
+    var opts = keys.map(function (k) { return levelOpt(c, k, k); });
     var g = radioGroup('rr-' + id + '-' + field, opts, st[field] === '' ? '' : String(st[field]), function (v) {
       st[field] = v === '' ? '' : Number(v);
       markDirty(id);
@@ -824,12 +1065,16 @@
 
   /* C1: four checkboxes + "no dimension" (all zero) */
   function c1Input(id) {
-    var st = S.ratings[id];
+    var st = S.st.ratings[id];
     var C = comp('C1');
-    var labels = {};
+    var labels = {}, marks = {};
     C1_FIELDS.forEach(function (f) {
       labels[f] = C1_DEFAULT[f];
-      if (C) C.dimension.forEach(function (d) { if (d.key === f && d.label) labels[f] = d.label; });
+      if (C) C.dimension.forEach(function (d) {
+        if (d.key !== f || d.mark === 'removed') return;
+        if (d.label) labels[f] = d.label;
+        marks[f] = d.mark;
+      });
     });
     var cbs = {};
     var none = el('input', { type: 'checkbox', id: 'c1-' + id + '-none' });
@@ -849,7 +1094,7 @@
         markDirty(id); sync();
       });
       cbs[f] = cb;
-      box.appendChild(el('label', { class: 'chk', for: 'c1-' + id + '-' + f }, [cb, el('span', { text: labels[f] })]));
+      box.appendChild(el('label', { class: marked('chk', marks[f]), for: 'c1-' + id + '-' + f }, [cb, el('span', { text: labels[f] }), changeTag(marks[f])]));
     });
     none.addEventListener('change', function () {
       C1_FIELDS.forEach(function (g) { st[g] = none.checked ? 0 : ''; });
@@ -868,12 +1113,12 @@
 
   /* C5: central finding + plausibility */
   function c5Input(id) {
-    var st = S.ratings[id];
+    var st = S.st.ratings[id];
     var ta = el('textarea', { id: 'cf-' + id, rows: '2', maxlength: '5000' });
     ta.value = st.central_finding;
     ta.addEventListener('input', function () { st.central_finding = ta.value; markDirty(id); });
     var defs = [['2', '2'], ['1', '1'], ['0', '0'], ['U', 'U'], ['NA', 'N/A']];
-    var opts = defs.map(function (d) { return { v: d[0], num: d[1], sub: levelLabel('C5', d[0]) }; });
+    var opts = defs.map(function (d) { return levelOpt('C5', d[0], d[1]); });
     var g = radioGroup('rr-' + id + '-plausibility', opts, st.plausibility, function (v) {
       st.plausibility = v; markDirty(id);
     }, true);
@@ -888,38 +1133,45 @@
   function setRating(id, val) { S.ratings[id].rating = val; markDirty(id); }
   function setReasoning(id, txt) { S.ratings[id].reasoning = txt; markDirty(id); }
   function markDirty(id) {
-    S.dirty[id] = true;
-    if (S.submittedAt) S.resubmit = true;
-    if (S.saveState !== 'error') S.saveState = 'dirty';
-    persist();
+    var st = S.st;
+    st.dirty[id] = true;
+    if (st.prefill) delete st.prefill[id]; // edited by the coder: a normal change now
+    if (st.submittedAt) st.resubmit = true;
+    if (st.saveState !== 'error') st.saveState = 'dirty';
+    persist(st);
     updateStatus();
     renderStepper();
   }
   /* ---------- saving ---------- */
   function updateStatus() {
+    var st = S.st;
+    if (!st) return;
     var t = '', cls = 'save-status';
-    if (S.saveState === 'saving') t = 'Speichert \u2026';
-    else if (S.saveState === 'error') { t = 'Nicht gespeichert \u2013 keine Verbindung. Wird erneut versucht.'; cls += ' error'; }
-    else if (S.saveState === 'dirty') t = 'Änderungen noch nicht gespeichert';
-    else if (S.lastSavedAt) { t = 'Gespeichert um ' + hhmm(S.lastSavedAt); cls += ' ok'; }
+    if (st.saveState === 'saving') t = 'Speichert \u2026';
+    else if (st.saveState === 'error') { t = 'Nicht gespeichert \u2013 keine Verbindung. Wird erneut versucht.'; cls += ' error'; }
+    else if (st.saveState === 'dirty') t = 'Änderungen noch nicht gespeichert';
+    else if (st.lastSavedAt) { t = 'Gespeichert um ' + hhmm(st.lastSavedAt); cls += ' ok'; }
     var s = $('save-status');
     s.textContent = t; s.className = cls;
     $('end-status').textContent = t;
   }
 
-  function save(opts) {
+  // saves one store (default: the open one); each round saves into its own Sheet tab
+  function save(opts, st) {
     opts = opts || {};
-    if (!S.code) return Promise.resolve();
-    if (S.saving) { S.resave = true; return Promise.resolve(); }
-    var ids = Object.keys(S.dirty);
+    st = st || S.st;
+    if (!S.code || !st) return Promise.resolve();
+    if (st.saving) { st.resave = true; return Promise.resolve(); }
+    var ids = Object.keys(st.dirty);
     if (!ids.length) {
-      if (opts.manual) { if (!S.lastSavedAt) S.lastSavedAt = new Date(); S.saveState = 'saved'; updateStatus(); }
+      if (opts.manual) { if (!st.lastSavedAt) st.lastSavedAt = new Date(); st.saveState = 'saved'; updateStatus(); }
       return Promise.resolve();
     }
+    var rubric = S.mode === 'rubric';
     var payload = {}, snap = {};
     ids.forEach(function (id) {
-      var r = S.ratings[id];
-      if (S.mode === 'rubric') {
+      var r = st.ratings[id];
+      if (rubric) {
         payload[id] = JSON.parse(JSON.stringify(r));
         snap[id] = JSON.stringify(r);
       } else {
@@ -927,29 +1179,41 @@
         snap[id] = r.rating + '\u0000' + r.reasoning;
       }
     });
-    S.saving = true; S.saveState = 'saving'; updateStatus();
+    var extra = rubric ? { round: st.round, prefill: ids.filter(function (id) { return st.prefill[id]; }) } : null;
+    st.saving = true; st.saveState = 'saving'; updateStatus();
     var code = S.code;
-    return api.save(code, payload, !!opts.keepalive).then(function (res) {
+    function current() { return S.code === code && allStores().indexOf(st) >= 0; }
+    return api.save(code, payload, !!opts.keepalive, extra).then(function (res) {
       if (!res || !res.ok) throw new Error((res && res.error) || 'save_failed');
-      if (S.code !== code) return;
+      if (!current()) return;
       ids.forEach(function (id) {
-        var r = S.ratings[id];
-        if (r && snap[id] === (S.mode === 'rubric' ? JSON.stringify(r) : r.rating + '\u0000' + r.reasoning)) delete S.dirty[id];
+        var r = st.ratings[id];
+        if (rubric) st.server[id] = true;
+        if (r && snap[id] === (rubric ? JSON.stringify(r) : r.rating + '\u0000' + r.reasoning)) {
+          delete st.dirty[id];
+          if (rubric) delete st.prefill[id];
+        }
       });
-      S.lastSavedAt = res.saved_at ? new Date(res.saved_at) : new Date();
-      S.saveState = isDirty() ? 'dirty' : 'saved';
+      st.lastSavedAt = res.saved_at ? new Date(res.saved_at) : new Date();
+      st.saveState = isDirty(st) ? 'dirty' : 'saved';
     }).catch(function () {
-      if (S.code === code) S.saveState = 'error';
+      if (current()) st.saveState = 'error';
     }).then(function () {
-      S.saving = false;
-      persist(); updateStatus();
-      if (S.resave && S.code === code) { S.resave = false; if (isDirty()) save({}); }
+      st.saving = false;
+      if (!current()) return;
+      persist(st); updateStatus();
+      if (S.rounds && !S.round) renderRounds();
+      if (st.resave) { st.resave = false; if (isDirty(st)) save({}, st); }
     });
+  }
+
+  function saveAll(opts) {
+    return Promise.all(allStores().filter(function (st) { return isDirty(st); }).map(function (st) { return save(opts, st); }));
   }
 
   function startTimer() {
     stopTimer();
-    S.timer = setInterval(function () { if (isDirty()) save({}); }, AUTOSAVE_MS);
+    S.timer = setInterval(function () { saveAll({}); }, AUTOSAVE_MS);
   }
   function stopTimer() { if (S.timer) { clearInterval(S.timer); S.timer = null; } }
 
@@ -958,10 +1222,11 @@
       stopTimer();
       lsDel(LS_LAST);
       S.code = null; S.dirty = {}; S.ratings = {}; S.mode = 'holistic'; S.rubric = null; S.items = [];
+      S.st = S; S.rounds = null; S.round = null;
       S.submittedAt = null; S.resubmit = false; S.submitting = false; S.submitError = '';
       showLogin('', '');
     };
-    if (S.code && isDirty()) save({}).then(done); else done();
+    if (S.code && anyDirty()) saveAll({}).then(done); else done();
   }
 
   /* ---------- wiring ---------- */
@@ -975,15 +1240,17 @@
   $('btn-next').addEventListener('click', function () { goto(S.step + 1); });
   $('btn-save').addEventListener('click', function () { save({ manual: true }); });
   $('end-back').addEventListener('click', function () { goto(nPages()); });
+  $('round-link').addEventListener('click', function (e) { e.preventDefault(); switchRound(); });
+  $('end-rounds').addEventListener('click', function (e) { e.preventDefault(); switchRound(); });
   $('logout-link').addEventListener('click', function (e) { e.preventDefault(); logout(); });
   $('end-logout').addEventListener('click', function (e) { e.preventDefault(); logout(); });
 
   document.addEventListener('visibilitychange', function () {
-    if (document.visibilityState === 'hidden' && S.code && isDirty()) save({ keepalive: true });
+    if (document.visibilityState === 'hidden' && S.code) saveAll({ keepalive: true });
   });
-  window.addEventListener('online', function () { if (S.code && isDirty()) save({}); });
+  window.addEventListener('online', function () { if (S.code) saveAll({}); });
   window.addEventListener('beforeunload', function (e) {
-    if (S.code && isDirty()) { e.preventDefault(); e.returnValue = ''; return ''; }
+    if (S.code && anyDirty()) { e.preventDefault(); e.returnValue = ''; return ''; }
   });
 
   /* ---------- init ---------- */
